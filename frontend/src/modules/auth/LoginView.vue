@@ -1,0 +1,198 @@
+<script setup lang="ts">
+import { ref } from 'vue';
+import { useRouter } from 'vue-router';
+import {
+  Lock,
+  Mail,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  WifiOff,
+  ShieldCheck,
+  Zap,
+  TrendingUp,
+  CheckCircle2,
+} from 'lucide-vue-next';
+import { useAuthStore } from '../../stores/auth';
+import AppButton from '../../components/ui/AppButton.vue';
+
+const auth = useAuthStore();
+const router = useRouter();
+
+const email = ref('');
+const password = ref('');
+const showPassword = ref(false);
+const errorMessage = ref('');
+
+async function submit() {
+  errorMessage.value = '';
+  try {
+    await auth.login(email.value, password.value);
+    if (auth.user?.roles.includes('super_admin')) {
+      router.push('/super-admin');
+    } else if (auth.can('dashboard.view')) {
+      router.push('/');
+    } else {
+      router.push('/pos');
+    }
+  } catch (err: any) {
+    errorMessage.value = err.response?.data?.message || 'Gagal masuk. Periksa kembali email dan kata sandi Anda.';
+  }
+}
+</script>
+
+<template>
+  <div class="min-h-screen bg-slate-50 grid grid-cols-1 lg:grid-cols-12">
+    <!-- Left Brand Showcase (Desktop >= lg) -->
+    <aside class="hidden lg:flex lg:col-span-6 xl:col-span-5 bg-indigo-600 text-white p-10 xl:p-14 flex-col justify-between relative overflow-hidden">
+      <div class="absolute -right-24 -top-24 w-80 h-80 rounded-full bg-indigo-500/40 blur-3xl pointer-events-none" />
+      <div class="absolute -left-20 -bottom-24 w-80 h-80 rounded-full bg-indigo-800/50 blur-3xl pointer-events-none" />
+
+      <div class="relative z-10 flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-white text-indigo-600 font-bold text-lg flex items-center justify-center shadow-sm">
+          A2
+        </div>
+        <div>
+          <p class="font-bold text-xl tracking-tight leading-none">A2POS</p>
+          <p class="text-xs text-indigo-200 mt-0.5">Universal Point of Sale</p>
+        </div>
+      </div>
+
+      <div class="relative z-10 space-y-8 my-auto py-8">
+        <div class="space-y-3">
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-xs font-semibold text-indigo-50">
+            <CheckCircle2 class="w-3.5 h-3.5" /> Siap Online & Offline (PWA)
+          </span>
+          <h2 class="text-3xl xl:text-4xl font-bold tracking-tight leading-tight">
+            Kasir cepat, stok akurat, laporan langsung rapi.
+          </h2>
+          <p class="text-sm text-indigo-100 leading-relaxed max-w-md">
+            Dirancang khusus untuk UMKM modern — retail, fashion, cafe, minimarket, hingga usaha jasa dalam satu platform multi-cabang.
+          </p>
+        </div>
+
+        <!-- Clean Visual Metric Cards -->
+        <div class="grid grid-cols-2 gap-3 max-w-md">
+          <div class="rounded-2xl bg-white/12 backdrop-blur-sm border border-white/15 p-4">
+            <div class="flex items-center justify-between text-indigo-200 text-xs">
+              <span>Checkout Instan</span>
+              <Zap class="w-4 h-4 text-amber-300" />
+            </div>
+            <p class="text-xl font-bold mt-2 pos-num">&lt; 3 Detik</p>
+            <p class="text-[11px] text-indigo-200 mt-0.5">Scan barcode & split payment</p>
+          </div>
+          <div class="rounded-2xl bg-white/12 backdrop-blur-sm border border-white/15 p-4">
+            <div class="flex items-center justify-between text-indigo-200 text-xs">
+              <span>Laba Historis</span>
+              <TrendingUp class="w-4 h-4 text-green-300" />
+            </div>
+            <p class="text-xl font-bold mt-2 pos-num">Real-Time</p>
+            <p class="text-[11px] text-indigo-200 mt-0.5">Ekspor PDF & Excel sekali klik</p>
+          </div>
+        </div>
+
+        <ul class="space-y-3 text-sm text-indigo-50">
+          <li class="flex items-center gap-3">
+            <div class="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <WifiOff class="w-4 h-4" />
+            </div>
+            <span>Tetap bisa melayani transaksi dan cetak struk saat internet putus.</span>
+          </li>
+          <li class="flex items-center gap-3">
+            <div class="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <ShieldCheck class="w-4 h-4" />
+            </div>
+            <span>Isolasi multi-tenant, RBAC staf, dan keamanan lisensi Ed25519.</span>
+          </li>
+        </ul>
+      </div>
+
+      <p class="relative z-10 text-xs text-indigo-200">
+        © {{ new Date().getFullYear() }} A2POS • Universal Point of Sale System
+      </p>
+    </aside>
+
+    <!-- Right Auth Form -->
+    <main class="lg:col-span-6 xl:col-span-7 flex items-center justify-center p-5 sm:p-8">
+      <div class="w-full max-w-md space-y-6">
+        <!-- Mobile/Tablet Logo -->
+        <div class="lg:hidden flex items-center gap-3">
+          <div class="w-11 h-11 rounded-2xl bg-indigo-600 text-white font-bold text-lg flex items-center justify-center shadow-xs">
+            A2
+          </div>
+          <div>
+            <p class="font-bold text-xl text-slate-900 leading-none">A2POS</p>
+            <p class="text-xs text-slate-500 mt-0.5">Universal Point of Sale</p>
+          </div>
+        </div>
+
+        <div class="card-surface p-7 sm:p-8 space-y-6">
+          <div>
+            <h1 class="text-2xl font-bold text-slate-900 tracking-tight">Masuk ke A2POS</h1>
+            <p class="text-sm text-slate-500 mt-1">Masukkan email dan kata sandi akun toko Anda.</p>
+          </div>
+
+          <div
+            v-if="errorMessage"
+            class="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+          >
+            {{ errorMessage }}
+          </div>
+
+          <form @submit.prevent="submit" class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Alamat Email</label>
+              <div class="relative">
+                <Mail class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+                <input
+                  v-model="email"
+                  type="email"
+                  required
+                  autocomplete="email"
+                  placeholder="owner@tokoanda.id"
+                  class="field-input h-11 pl-11 pr-4"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Kata Sandi</label>
+              <div class="relative">
+                <Lock class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+                <input
+                  v-model="password"
+                  :type="showPassword ? 'text' : 'password'"
+                  required
+                  autocomplete="current-password"
+                  placeholder="••••••••"
+                  class="field-input h-11 pl-11 pr-11"
+                />
+                <button
+                  type="button"
+                  @click="showPassword = !showPassword"
+                  class="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-1 rounded-lg text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                  :aria-label="showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'"
+                >
+                  <EyeOff v-if="showPassword" class="w-4 h-4" />
+                  <Eye v-else class="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <AppButton type="submit" variant="primary" size="lg" block :loading="auth.loading">
+              <span>{{ auth.loading ? 'Memproses...' : 'Masuk ke Kasir & Dashboard' }}</span>
+              <ArrowRight v-if="!auth.loading" class="w-4 h-4" />
+            </AppButton>
+          </form>
+
+          <div class="pt-4 border-t border-slate-100 text-center text-xs text-slate-500">
+            Belum memiliki akun toko A2POS?
+            <RouterLink to="/register" class="font-semibold text-indigo-600 hover:text-indigo-700 ml-1">
+              Daftar Gratis Sekarang
+            </RouterLink>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</template>

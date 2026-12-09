@@ -1,0 +1,60 @@
+<?php
+// app/Http/Controllers/Api/V1/StoreSettingController.php
+namespace App\Http\Controllers\Api\V1;
+
+use App\Domain\Tenant\StoreSettingService;
+use App\Domain\Tenant\TenantContext;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Settings\UpdateStoreSettingsRequest;
+use App\Models\Store;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+class StoreSettingController extends Controller
+{
+    public function __construct(
+        private readonly StoreSettingService $service,
+        private readonly TenantContext $context
+    ) {}
+
+    public function show(): JsonResponse
+    {
+        $store = Store::findOrFail($this->context->storeId());
+
+        return response()->json($this->service->getStructuredSettings($store));
+    }
+
+    public function update(UpdateStoreSettingsRequest $request): JsonResponse
+    {
+        $store = Store::findOrFail($this->context->storeId());
+        $data = $request->validated();
+
+        $updated = $this->service->update(
+            $store,
+            $data['store'] ?? [],
+            $data['settings'] ?? []
+        );
+
+        return response()->json([
+            'message' => 'Pengaturan toko berhasil diperbarui.',
+            ...$updated,
+        ]);
+    }
+
+    public function applyBusinessPreset(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'preset' => ['required', 'string', Rule::in(['retail', 'fashion', 'cafe_restaurant', 'grocery', 'service', 'general'])],
+        ]);
+
+        $store = Store::findOrFail($this->context->storeId());
+        $updated = $this->service->applyBusinessPreset($store, $validated['preset']);
+
+        return response()->json([
+            'message' => 'Preset profil bisnis berhasil diterapkan.',
+            'preset' => $validated['preset'],
+            ...$updated,
+        ]);
+    }
+}

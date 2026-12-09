@@ -1,0 +1,116 @@
+<?php
+// app/Http/Controllers/Api/V1/AuthController.php
+namespace App\Http\Controllers\Api\V1;
+
+use App\Domain\Audit\AuditService;
+use App\Domain\License\LicenseService;
+use App\Domain\Tenant\RegisterTenantService;
+use App\Domain\Tenant\StoreSettingService;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Auth\LoginRequest;
+use App\Http\Requests\Auth\RegisterTenantRequest;
+use App\Models\User;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+
+class AuthController extends Controller
+{
+    public function __construct(
+        private readonly AuditService $audit,
+        private readonly StoreSettingService $settings,
+        private readonly LicenseService $licenseService,
+        private readonly RegisterTenantService $registerService
+    ) {}
+
+    public function register(RegisterTenantRequest $request): JsonResponse
+    {
+        $result = $this->registerService->register($request->validated());
+
+        return response()->json([
+            'message' => 'Pendaftaran akun & toko berhasil.',
+            'token' => $result['token'],
+            'user' => $this->formatUserPayload($result['user']),
+        ], 201);
+    }
+
+    public function login(LoginRequest $request): JsonResponse
+    {
+        $user = User::with(['roles', 'tenant', 'store', 'branch'])
+            ->where('email', $request->string('email'))
+            ->first();
+
+        if (!$user || !Hash::check($request->string('password'), $user->password)) {
+            return response()->json(['message' => 'Email atau kata sandi salah.'], 401);
+        }
+
+        if (!$user->is_active) {
+            return response()->json(['message' => 'Akun Anda tidak aktif.'], 403);
+        }
+
+        if ($user->tenant && $user->tenant->status === 'suspended') {
+            return response()->json(['message' => 'Akun toko sedang ditangguhkan.'], 403);
+        }
+
+        $user->update(['last_login_at' => now()]);
+        $token = $user->createToken($request->string('device_name', 'web-browser')->toString())->plainTextToken;
+
+        return response()->json([
+            'token' => $token,
+            'user' => $this->formatUserPayload($user),
+        ]);
+    }
+
+    public function me(Request $request): JsonResponse
+    {
+        $user = $request->user()->load(['roles', 'tenant', 'store', 'branch']);
+
+        return response()->json([
+            'user' => $this->formatUserPayload($user),
+        ]);
+    }
+
+    public function verifyPin(Request $request): JsonResponse
+    {
+        $validated = $request->validate(['pin' => ['required', 'string', 'min:4', 'max:8']]);
+        $user = $request->user();
+
+        if (!$user->pin_hash || !Hash::check($validated['pin'], $user->pin_hash)) {
+            return response()->json(['verified' => false, 'message' => 'PIN tidak valid.'], 422);
+        }
+
+        return response()->json(['verified' => true]);
+    }
+
+    public function logout(Request $request): JsonResponse
+    {
+        $request->user()->currentAccessToken()?->delete();
+        $this->audit->log('auth.logout', $request->user());
+
+        return response()->json(['message' => 'Berhasil keluar.']);
+    }
+
+    private function formatUserPayload(User $user): array
+    {
+        $storeConfig = $user->store ? $this->settings->getStructuredSettings($user->store) : null;
+        $primaryLicense = $user->tenant_id
+            ? $this->licenseService->findPrimaryLicenseForTenant($user->tenant_id)
+            : null;
+
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'phone' => $user->phone,
+            'roles' => $user->roles->pluck('name')->values(),
+            'permissions' => $user->effectivePermissions(),
+            'tenant' => $user->tenant?->only(['id', 'uuid', 'code', 'name', 'business_type', 'status']),
+            'store' => $storeConfig['store'] ?? null,
+            'branch' => $user->branch?->only(['id', 'code', 'name', 'is_main']),
+            'settings' => $storeConfig['settings'] ?? null,
+            'license' => $this->licenseService->formatLicenseSummary($primaryLicense),
+            'license_enforced' => (bool) config('a2pos.license.enforce', true),
+            'latest_app_version' => $this->licenseService->getLatestAppVersion(),
+        ];
+    }
+}
