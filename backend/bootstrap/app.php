@@ -3,6 +3,7 @@
 use App\Http\Middleware\CheckIdempotency;
 use App\Http\Middleware\EnsureModuleEnabled;
 use App\Http\Middleware\EnsurePermission;
+use App\Http\Middleware\EnsureRole;
 use App\Http\Middleware\EnsureSuperAdmin;
 use App\Http\Middleware\EnsureValidLicense;
 use App\Http\Middleware\ResolveTenant;
@@ -37,6 +38,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'tenant' => ResolveTenant::class,
             'permission' => EnsurePermission::class,
+            'role' => EnsureRole::class,
             'idempotency' => CheckIdempotency::class,
             'super_admin' => EnsureSuperAdmin::class,
             'licensed' => EnsureValidLicense::class,

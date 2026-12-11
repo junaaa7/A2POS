@@ -13,7 +13,8 @@ class LoginRequest extends FormRequest
         return [
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
-            'device_name' => ['nullable', 'string', 'max:120'],
+            'device_fingerprint' => ['nullable', 'string', 'max:128'],
+            'device_name' => ['nullable', 'string', 'max:150'],
         ];
     }
 }

@@ -233,6 +233,7 @@ export interface TransactionRecord {
     address?: string | null;
     currency?: string;
     logo_path?: string | null;
+    logo_url?: string | null;
   } | null;
   branch?: {
     id: number;

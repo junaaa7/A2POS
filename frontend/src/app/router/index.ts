@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
+import { useToast } from '../../composables/useToast';
 import AppShell from '../../components/layout/AppShell.vue';
 import LoginView from '../../modules/auth/LoginView.vue';
 import RegisterView from '../../modules/auth/RegisterView.vue';
@@ -135,7 +136,7 @@ const router = createRouter({
           path: 'settings/license',
           name: 'settings.license',
           component: LicenseView,
-          meta: { title: 'Lisensi & Backup Data' },
+          meta: { title: 'Lisensi & Backup Data', roles: ['owner'] },
         },
         {
           path: 'modules/cafe/tables',
@@ -223,6 +224,15 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.role && !auth.user?.roles.includes(to.meta.role as string)) {
+    const fallback = resolveDefaultRoute(auth);
+    if (to.name !== fallback.name) {
+      return fallback;
+    }
+  }
+
+  const requiredRoles = Array.isArray(to.meta.roles) ? (to.meta.roles as string[]) : null;
+  if (requiredRoles && !requiredRoles.some((r) => auth.user?.roles.includes(r))) {
+    useToast().warning('Halaman ini hanya dapat diakses oleh Pemilik Toko (Owner).');
     const fallback = resolveDefaultRoute(auth);
     if (to.name !== fallback.name) {
       return fallback;

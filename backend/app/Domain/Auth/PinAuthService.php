@@ -3,6 +3,7 @@
 namespace App\Domain\Auth;
 
 use App\Domain\Audit\AuditService;
+use App\Domain\License\LicenseService;
 use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\Tenant;
@@ -19,7 +20,10 @@ class PinAuthService
     public const LOCKOUT_MINUTES = 5;
     public const ATTEMPT_TTL_MINUTES = 10;
 
-    public function __construct(private readonly AuditService $audit) {}
+    public function __construct(
+        private readonly AuditService $audit,
+        private readonly LicenseService $licenseService
+    ) {}
 
     /**
      * Daftar staf aktif untuk terminal kasir (HANYA data non-sensitif).
@@ -66,7 +70,10 @@ class PinAuthService
         string $pin,
         ?int $branchId = null,
         ?string $deviceName = null,
-        ?string $ipAddress = null
+        ?string $ipAddress = null,
+        ?string $deviceFingerprint = null,
+        ?string $platform = null,
+        ?string $appVersion = null
     ): array {
         $tenant = Tenant::where('code', trim($tenantCode))->first();
 
@@ -137,6 +144,15 @@ class PinAuthService
                 'message' => 'Login PIN hanya diperbolehkan untuk role Admin dan Kasir. Pemilik toko silakan masuk melalui Email & Kata Sandi.',
             ], 403));
         }
+
+        // Otorisasi perangkat: perangkat asing dilarang login via PIN (403 DEVICE_NOT_AUTHORIZED)
+        $deviceAuth = $this->licenseService->authorizeDeviceForLogin(
+            user: $user,
+            deviceFingerprint: $deviceFingerprint,
+            deviceName: $deviceName,
+            platform: $platform,
+            appVersion: $appVersion
+        );
 
         if (empty($user->pin_hash)) {
             throw ValidationException::withMessages([
@@ -212,6 +228,8 @@ class PinAuthService
         return [
             'token' => $token,
             'user' => $user->fresh(['roles', 'tenant', 'store', 'branch']),
+            'signed_token' => $deviceAuth['signed_token'],
+            'license_payload' => $deviceAuth['payload'],
         ];
     }
 

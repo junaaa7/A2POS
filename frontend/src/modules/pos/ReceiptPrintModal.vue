@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Printer, X, CheckCircle2, Usb, Archive, Plus } from 'lucide-vue-next';
 import type { TransactionRecord } from '../../stores/pos';
+import { useAuthStore } from '../../stores/auth';
 import { kickCashDrawer, loadHardwareConfig, printReceipt } from '../../services/hardware/PrinterAdapter';
 import { useToast } from '../../composables/useToast';
 
@@ -14,10 +15,29 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
+const auth = useAuthStore();
 const toast = useToast();
 const paperSize = ref<'58mm' | '80mm'>('58mm');
 const hwBusy = ref(false);
+const logoImgFailed = ref(false);
 const hasDirectPrinter = computed(() => loadHardwareConfig().connectionType !== 'browser_print');
+
+const storeLogoUrl = computed(
+  () => props.transaction?.store?.logo_url || auth.user?.store?.logo_url || null
+);
+
+const storeInitials = computed(() => {
+  const name = (props.transaction?.store?.name || auth.user?.store?.name || 'TK').trim();
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return ((words[0]?.[0] || '') + (words[1]?.[0] || '')).toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase() || 'TK';
+});
+
+watch(storeLogoUrl, () => {
+  logoImgFailed.value = false;
+});
 
 watch(
   () => props.transaction,
@@ -187,11 +207,20 @@ onBeforeUnmount(removePrintPageStyle);
           :class="paperSize === '58mm' ? 'p-3 text-[11px] leading-snug' : 'p-4 text-[12px] leading-normal'"
         >
           <div class="text-center space-y-0.5 pb-2 border-b border-dashed border-slate-400">
-            <div
-              v-if="receiptSettings.show_logo"
-              class="mx-auto w-8 h-8 rounded-lg bg-slate-900 text-white font-sans font-bold text-xs flex items-center justify-center mb-1"
-            >
-              A2
+            <div v-if="receiptSettings.show_logo" class="flex justify-center mb-1.5">
+              <img
+                v-if="storeLogoUrl && !logoImgFailed"
+                :src="storeLogoUrl"
+                :alt="receiptSettings.header_text"
+                class="max-h-12 mx-auto object-contain"
+                @error="logoImgFailed = true"
+              />
+              <div
+                v-else
+                class="mx-auto w-8 h-8 rounded-lg bg-slate-900 text-white font-sans font-bold text-xs flex items-center justify-center"
+              >
+                {{ storeInitials }}
+              </div>
             </div>
             <p class="font-bold text-sm uppercase tracking-tight">{{ receiptSettings.header_text }}</p>
             <p v-if="transaction.branch?.name" class="text-[10px] text-slate-700">{{ transaction.branch.name }}</p>
@@ -328,7 +357,15 @@ onBeforeUnmount(removePrintPageStyle);
     <div v-if="show && transaction" id="a2pos-print-root" class="hidden print:block">
       <div class="font-mono text-black bg-white mx-auto" :class="paperSize === '58mm' ? 'receipt-paper-58' : 'receipt-paper-80'">
         <div class="text-center pb-1.5 border-b border-dashed border-black">
-          <div v-if="receiptSettings.show_logo" class="font-sans font-bold text-sm mb-0.5">[A2]</div>
+          <div v-if="receiptSettings.show_logo" class="flex justify-center mb-1.5">
+            <img
+              v-if="storeLogoUrl && !logoImgFailed"
+              :src="storeLogoUrl"
+              :alt="receiptSettings.header_text"
+              class="max-h-12 mx-auto object-contain grayscale contrast-150"
+            />
+            <div v-else class="font-sans font-bold text-sm">[{{ storeInitials }}]</div>
+          </div>
           <div class="font-bold uppercase text-xs">{{ receiptSettings.header_text }}</div>
           <div v-if="transaction.branch?.name">{{ transaction.branch.name }}</div>
           <div v-if="transaction.branch?.address || transaction.store?.address">{{ transaction.branch?.address || transaction.store?.address }}</div>

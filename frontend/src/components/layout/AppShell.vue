@@ -37,6 +37,8 @@ import { useSyncStore } from '../../stores/sync';
 import { useLicenseStore } from '../../stores/license';
 import { usePosStore } from '../../stores/pos';
 import AppButton from '../ui/AppButton.vue';
+import BrandLogo from '../ui/BrandLogo.vue';
+import StoreBrandHeader from '../ui/StoreBrandHeader.vue';
 import PwaSyncStatusBar from './PwaSyncStatusBar.vue';
 import LicenseBanner from './LicenseBanner.vue';
 
@@ -69,6 +71,7 @@ const lockingTerminal = ref(false);
 const showLockCartConfirm = ref(false);
 
 const isSuperAdmin = computed(() => auth.user?.roles?.includes('super_admin') ?? false);
+const isOwner = computed(() => auth.user?.roles?.includes('owner') ?? false);
 const isCashierOnly = computed(
   () => !isSuperAdmin.value && !auth.can('dashboard.view') && auth.can('pos.access')
 );
@@ -130,7 +133,7 @@ const navGroups = computed<NavGroup[]>(() => {
       items: [
         { name: 'Pengaturan Toko', shortName: 'Toko', to: '/settings/store', icon: Settings, perm: 'settings.view', badge: 0, enabled: true },
         { name: 'Perangkat', shortName: 'Hardware', to: '/settings/hardware', icon: Printer, perm: 'settings.view', badge: 0, enabled: true },
-        { name: 'Lisensi & Backup', shortName: 'Lisensi', to: '/settings/license', icon: KeyRound, perm: 'settings.view', badge: 0, enabled: true },
+        { name: 'Lisensi & Backup', shortName: 'Lisensi', to: '/settings/license', icon: KeyRound, badge: 0, enabled: isOwner.value },
       ],
     },
   ];
@@ -172,10 +175,14 @@ const isOverflowRouteActive = computed(
 );
 
 const userInitials = computed(() => {
-  const name = auth.user?.name || 'A2';
+  const name = auth.user?.name || 'US';
   const parts = name.trim().split(/\s+/);
   return ((parts[0]?.[0] || '') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase();
 });
+
+const storeName = computed(() => auth.user?.store?.name || auth.user?.tenant?.name || 'Toko Saya');
+const activeBranchName = computed(() => auth.user?.branch?.name || 'Sistem Kasir');
+const storeLogoUrl = computed(() => auth.user?.store?.logo_url || null);
 
 watch(
   () => route.path,
@@ -228,17 +235,50 @@ async function executeLockTerminal() {
       :class="isCompactDesktop ? 'w-[72px]' : 'w-[72px] xl:w-64'"
     >
       <!-- Brand Header -->
-      <div class="h-16 px-3.5 flex items-center justify-between gap-2 border-b border-slate-100 shrink-0">
-        <RouterLink :to="isSuperAdmin ? '/super-admin' : '/'" class="flex items-center gap-3 min-w-0">
-          <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white font-bold text-sm tracking-tight flex items-center justify-center shrink-0 shadow-xs">
-            A2
-          </div>
-          <div v-if="!isCompactDesktop" class="hidden xl:block min-w-0">
-            <p class="font-bold text-slate-900 leading-tight tracking-tight truncate">A2POS</p>
-            <p class="text-[11px] text-slate-500 truncate">
-              {{ isSuperAdmin ? 'Platform Console' : auth.user?.store?.name ?? 'Universal POS' }}
-            </p>
-          </div>
+      <div
+        class="h-16 px-3.5 flex items-center gap-2 border-b border-slate-100 shrink-0"
+        :class="isCompactDesktop ? 'justify-center' : 'justify-center xl:justify-between'"
+      >
+        <RouterLink :to="isSuperAdmin ? '/super-admin' : '/'" class="flex items-center min-w-0">
+          <!-- SUPER ADMIN: A2POS Platform Brand -->
+          <template v-if="isSuperAdmin">
+            <BrandLogo v-if="isCompactDesktop" variant="icon" size="md" />
+            <template v-else>
+              <BrandLogo variant="icon" size="md" class="xl:hidden" />
+              <BrandLogo
+                variant="horizontal"
+                size="md"
+                subtitle="Platform Console"
+                class="hidden xl:inline-flex"
+              />
+            </template>
+          </template>
+
+          <!-- TENANT (Owner / Admin / Cashier): White-Label Store Identity -->
+          <template v-else>
+            <StoreBrandHeader
+              v-if="isCompactDesktop"
+              :store-name="storeName"
+              :branch-name="activeBranchName"
+              :logo-url="storeLogoUrl"
+              collapsed
+            />
+            <template v-else>
+              <StoreBrandHeader
+                :store-name="storeName"
+                :branch-name="activeBranchName"
+                :logo-url="storeLogoUrl"
+                collapsed
+                class="xl:hidden"
+              />
+              <StoreBrandHeader
+                :store-name="storeName"
+                :branch-name="activeBranchName"
+                :logo-url="storeLogoUrl"
+                class="hidden xl:inline-flex"
+              />
+            </template>
+          </template>
         </RouterLink>
 
         <!-- Toggle Collapse (Desktop >= xl, non-POS) -->
@@ -246,7 +286,7 @@ async function executeLockTerminal() {
           v-if="!isPosRoute"
           type="button"
           @click="desktopCollapsed = !desktopCollapsed"
-          class="hidden xl:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+          class="hidden xl:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
           :title="desktopCollapsed ? 'Perluas sidebar' : 'Ringkas sidebar'"
         >
           <PanelLeftOpen v-if="desktopCollapsed" class="w-4 h-4" />
@@ -257,7 +297,7 @@ async function executeLockTerminal() {
         <button
           type="button"
           @click="tabletExpandedOpen = true"
-          class="xl:hidden p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+          class="xl:hidden p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
           title="Buka menu lengkap"
         >
           <PanelLeftOpen class="w-4 h-4" />
@@ -324,13 +364,18 @@ async function executeLockTerminal() {
     >
       <div class="w-68 bg-white h-full shadow-2xl border-r border-slate-200 flex flex-col">
         <div class="h-16 px-4 flex items-center justify-between border-b border-slate-100">
-          <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white font-bold text-sm flex items-center justify-center">A2</div>
-            <div>
-              <p class="font-bold text-slate-900 text-sm">A2POS</p>
-              <p class="text-[11px] text-slate-500">{{ isSuperAdmin ? 'Platform Console' : auth.user?.store?.name }}</p>
-            </div>
-          </div>
+          <BrandLogo
+            v-if="isSuperAdmin"
+            variant="horizontal"
+            size="md"
+            subtitle="Platform Console"
+          />
+          <StoreBrandHeader
+            v-else
+            :store-name="storeName"
+            :branch-name="activeBranchName"
+            :logo-url="storeLogoUrl"
+          />
           <button type="button" @click="tabletExpandedOpen = false" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
             <X class="w-5 h-5" />
           </button>
@@ -360,20 +405,28 @@ async function executeLockTerminal() {
     <div class="flex-1 flex flex-col min-w-0 pb-16 md:pb-0">
       <!-- Top Header Bar (h-16) -->
       <header class="h-16 bg-white/95 backdrop-blur border-b border-slate-200/80 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0">
-        <div class="flex items-center gap-3 min-w-0">
-          <!-- Mobile Brand Monogram -->
-          <div class="md:hidden w-9 h-9 rounded-xl bg-indigo-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
-            A2
-          </div>
+        <div class="flex items-center gap-2.5 min-w-0">
+          <!-- Mobile Brand Header (A2POS for Super Admin, White-Label Store for Tenant) -->
+          <RouterLink :to="isSuperAdmin ? '/super-admin' : '/'" class="md:hidden shrink-0">
+            <BrandLogo v-if="isSuperAdmin" variant="horizontal" size="sm" :show-subtitle="false" />
+            <StoreBrandHeader
+              v-else
+              :store-name="storeName"
+              :branch-name="activeBranchName"
+              :logo-url="storeLogoUrl"
+              compact
+            />
+          </RouterLink>
+          <span class="md:hidden h-5 w-px bg-slate-200 shrink-0" />
           <div class="min-w-0">
             <div class="flex items-center gap-1.5 text-[11px] text-slate-400 font-medium">
-              <span class="hidden sm:inline">{{ isSuperAdmin ? 'Platform Console' : auth.user?.store?.name || 'A2POS' }}</span>
+              <span class="hidden sm:inline">{{ isSuperAdmin ? 'Platform Console' : storeName }}</span>
               <ChevronRight class="w-3 h-3 hidden sm:inline" />
               <span v-if="auth.user?.branch" class="text-indigo-600 font-semibold truncate">{{ auth.user.branch.name }}</span>
               <span v-else-if="isSuperAdmin" class="text-indigo-600 font-semibold">Super Admin</span>
             </div>
             <h1 class="text-base font-bold text-slate-900 tracking-tight truncate leading-tight">
-              {{ route.meta.title || 'A2POS' }}
+              {{ route.meta.title || (isSuperAdmin ? 'A2POS' : storeName) }}
             </h1>
           </div>
         </div>

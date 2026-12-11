@@ -16,9 +16,9 @@ class BackupController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasPermission('reports.view') && !$user->hasPermission('settings.view')) {
+        if (!$user->hasRole('owner')) {
             return response()->json([
-                'message' => 'Anda tidak memiliki izin mengunduh backup data toko.',
+                'message' => 'Hanya Pemilik Toko (Owner) yang diizinkan mengunduh backup data toko.',
             ], 403);
         }
 

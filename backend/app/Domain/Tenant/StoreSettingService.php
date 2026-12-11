@@ -5,7 +5,10 @@ namespace App\Domain\Tenant;
 use App\Domain\Audit\AuditService;
 use App\Models\Store;
 use App\Models\StoreSetting;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class StoreSettingService
 {
@@ -42,9 +45,66 @@ class StoreSettingService
         }
 
         return [
-            'store' => $store->only(['id', 'name', 'legal_name', 'tax_number', 'phone', 'email', 'address', 'currency', 'timezone', 'logo_path']),
+            'store' => array_merge(
+                $store->only(['id', 'name', 'legal_name', 'tax_number', 'phone', 'email', 'address', 'currency', 'timezone', 'logo_path']),
+                ['logo_url' => $store->logo_url]
+            ),
             'settings' => $defaults,
         ];
+    }
+
+    public function uploadLogo(Store $store, UploadedFile $file): array
+    {
+        return DB::transaction(function () use ($store, $file) {
+            $oldPath = $store->logo_path;
+            $extension = strtolower($file->getClientOriginalExtension() ?: $file->extension() ?: 'png');
+            $directory = "store-logos/tenant-{$store->tenant_id}";
+            $filename = (string) Str::uuid() . '.' . $extension;
+
+            $storedPath = $file->storeAs($directory, $filename, 'public');
+
+            $store->update(['logo_path' => $storedPath]);
+
+            if (
+                $oldPath
+                && $oldPath !== $storedPath
+                && !str_starts_with($oldPath, 'http://')
+                && !str_starts_with($oldPath, 'https://')
+                && Storage::disk('public')->exists($oldPath)
+            ) {
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            $this->audit->log('store.logo_updated', $store, ['logo_path' => $oldPath], [
+                'logo_path' => $storedPath,
+            ]);
+
+            return $this->getStructuredSettings($store->fresh());
+        });
+    }
+
+    public function deleteLogo(Store $store): array
+    {
+        return DB::transaction(function () use ($store) {
+            $oldPath = $store->logo_path;
+
+            if (
+                $oldPath
+                && !str_starts_with($oldPath, 'http://')
+                && !str_starts_with($oldPath, 'https://')
+                && Storage::disk('public')->exists($oldPath)
+            ) {
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            $store->update(['logo_path' => null]);
+
+            $this->audit->log('store.logo_deleted', $store, ['logo_path' => $oldPath], [
+                'logo_path' => null,
+            ]);
+
+            return $this->getStructuredSettings($store->fresh());
+        });
     }
 
     public function update(Store $store, array $storeData, array $settingsPayload): array

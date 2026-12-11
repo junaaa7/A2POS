@@ -22,7 +22,8 @@ class RegisterTenantRequest extends FormRequest
             'store_name' => ['required', 'string', 'max:150'],
             'business_type' => ['required', 'string', Rule::in(['retail', 'fashion', 'cafe_restaurant', 'grocery', 'service', 'general'])],
             'address' => ['nullable', 'string', 'max:500'],
-            'device_name' => ['nullable', 'string', 'max:120'],
+            'device_fingerprint' => ['nullable', 'string', 'max:128'],
+            'device_name' => ['nullable', 'string', 'max:150'],
         ];
     }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Lock,
@@ -9,14 +9,17 @@ import {
   ArrowRight,
   WifiOff,
   ShieldCheck,
+  ShieldAlert,
   Zap,
   TrendingUp,
   CheckCircle2,
   KeyRound,
 } from 'lucide-vue-next';
+import { DEVICE_REVOKED_NOTICE_KEY } from '../../services/api/http';
 import { useAuthStore, type UserSession } from '../../stores/auth';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
+import BrandLogo from '../../components/ui/BrandLogo.vue';
 import PinNumpadPanel from '../../components/auth/PinNumpadPanel.vue';
 
 const auth = useAuthStore();
@@ -28,6 +31,23 @@ const email = ref('');
 const password = ref('');
 const showPassword = ref(false);
 const errorMessage = ref('');
+const deviceAlert = ref<{
+  code: 'DEVICE_NOT_AUTHORIZED' | 'DEVICE_QUOTA_EXCEEDED' | 'DEVICE_REVOKED';
+  title: string;
+  description: string;
+} | null>(null);
+
+onMounted(() => {
+  const revokedMsg = sessionStorage.getItem(DEVICE_REVOKED_NOTICE_KEY);
+  if (revokedMsg) {
+    sessionStorage.removeItem(DEVICE_REVOKED_NOTICE_KEY);
+    deviceAlert.value = {
+      code: 'DEVICE_REVOKED',
+      title: 'Akses Perangkat Dicabut',
+      description: revokedMsg,
+    };
+  }
+});
 
 const hasBinding = computed(() => Boolean(auth.terminalBinding?.tenantCode));
 
@@ -68,10 +88,33 @@ function redirectAfterAuth(loggedUser: UserSession | null, fromPin = false) {
 
 async function submit() {
   errorMessage.value = '';
+  deviceAlert.value = null;
   try {
     await auth.login(email.value, password.value);
     redirectAfterAuth(auth.user, false);
   } catch (err: any) {
+    const code = err.response?.data?.code;
+    if (code === 'DEVICE_NOT_AUTHORIZED') {
+      deviceAlert.value = {
+        code: 'DEVICE_NOT_AUTHORIZED',
+        title: 'Perangkat Belum Terdaftar',
+        description:
+          'Perangkat ini belum diaktifkan sebagai terminal resmi toko. Silakan minta Pemilik Toko (Owner) login terlebih dahulu di perangkat ini.',
+      };
+      return;
+    }
+    if (code === 'DEVICE_QUOTA_EXCEEDED') {
+      const used = err.response?.data?.used_devices;
+      const max = err.response?.data?.max_devices;
+      const quotaSuffix = used !== undefined && max !== undefined ? ` (${used}/${max})` : '';
+      deviceAlert.value = {
+        code: 'DEVICE_QUOTA_EXCEEDED',
+        title: `Kuota Perangkat Penuh${quotaSuffix}`,
+        description:
+          'Seluruh slot perangkat pada paket lisensi Anda sudah terpakai. Lepas perangkat lama melalui menu Lisensi & Backup di perangkat terdaftar, atau hubungi layanan A2POS untuk upgrade paket.',
+      };
+      return;
+    }
     errorMessage.value = err.response?.data?.message || 'Gagal masuk. Periksa kembali email dan kata sandi Anda.';
   }
 }
@@ -98,14 +141,8 @@ function handleUnbindTerminal() {
       <div class="absolute -right-24 -top-24 w-80 h-80 rounded-full bg-indigo-500/40 blur-3xl pointer-events-none" />
       <div class="absolute -left-20 -bottom-24 w-80 h-80 rounded-full bg-indigo-800/50 blur-3xl pointer-events-none" />
 
-      <div class="relative z-10 flex items-center gap-3">
-        <div class="w-11 h-11 rounded-2xl bg-white text-indigo-600 font-bold text-lg flex items-center justify-center shadow-sm">
-          A2
-        </div>
-        <div>
-          <p class="font-bold text-xl tracking-tight leading-none">A2POS</p>
-          <p class="text-xs text-indigo-200 mt-0.5">Universal Point of Sale</p>
-        </div>
+      <div class="relative z-10">
+        <BrandLogo variant="full" surface="pill" size="lg" />
       </div>
 
       <div class="relative z-10 space-y-8 my-auto py-8">
@@ -158,7 +195,7 @@ function handleUnbindTerminal() {
       </div>
 
       <p class="relative z-10 text-xs text-indigo-200">
-        © {{ new Date().getFullYear() }} A2POS • Universal Point of Sale System
+        © {{ new Date().getFullYear() }} A2POS • Point of Sale System
       </p>
     </aside>
 
@@ -166,14 +203,8 @@ function handleUnbindTerminal() {
     <main class="lg:col-span-6 xl:col-span-7 flex items-center justify-center p-5 sm:p-8">
       <div class="w-full max-w-md space-y-6">
         <!-- Mobile/Tablet Logo -->
-        <div class="lg:hidden flex items-center gap-3">
-          <div class="w-11 h-11 rounded-2xl bg-indigo-600 text-white font-bold text-lg flex items-center justify-center shadow-xs">
-            A2
-          </div>
-          <div>
-            <p class="font-bold text-xl text-slate-900 leading-none">A2POS</p>
-            <p class="text-xs text-slate-500 mt-0.5">Universal Point of Sale</p>
-          </div>
+        <div class="lg:hidden flex justify-center">
+          <BrandLogo variant="horizontal" surface="pill" size="md" />
         </div>
 
         <div class="card-surface p-6 sm:p-8 space-y-5">
@@ -227,7 +258,26 @@ function handleUnbindTerminal() {
             </div>
 
             <div
-              v-if="errorMessage"
+              v-if="deviceAlert"
+              class="p-3.5 rounded-2xl border flex items-start gap-3 text-xs"
+              :class="
+                deviceAlert.code === 'DEVICE_QUOTA_EXCEEDED'
+                  ? 'bg-red-50 border-red-200 text-red-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              "
+            >
+              <ShieldAlert
+                class="w-4 h-4 shrink-0 mt-0.5"
+                :class="deviceAlert.code === 'DEVICE_QUOTA_EXCEEDED' ? 'text-red-600' : 'text-amber-600'"
+              />
+              <div class="space-y-0.5">
+                <p class="font-bold">{{ deviceAlert.title }}</p>
+                <p class="leading-relaxed opacity-90">{{ deviceAlert.description }}</p>
+              </div>
+            </div>
+
+            <div
+              v-else-if="errorMessage"
               class="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
             >
               {{ errorMessage }}

@@ -48,6 +48,28 @@ export function getDevicePlatform(): string {
   return 'web-pwa';
 }
 
+export function getReadableDeviceName(): string {
+  if (typeof navigator === 'undefined') return 'Browser Web';
+  const ua = navigator.userAgent;
+
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+  let os = 'Desktop';
+  if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Macintosh|Mac OS/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return `${browser} di ${os}`;
+}
+
 export function getAppVersion(): string {
   return import.meta.env.VITE_APP_VERSION || '1.0.0';
 }

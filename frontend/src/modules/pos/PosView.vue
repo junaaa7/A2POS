@@ -548,9 +548,16 @@ onBeforeUnmount(() => {
         class="p-3 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0"
       >
         <span>
-          <strong>Mode Baca Saja:</strong> {{ license.statusMessage || 'Lisensi toko telah berakhir atau belum aktif.' }}
+          <strong>Mode Baca Saja:</strong>
+          <template v-if="auth.user?.roles.includes('owner')">
+            {{ license.statusMessage || 'Lisensi toko telah berakhir atau belum aktif.' }}
+          </template>
+          <template v-else>
+            Lisensi toko telah berakhir atau belum aktif. Silakan hubungi Pemilik Toko (Owner) untuk memperpanjang masa aktif lisensi.
+          </template>
         </span>
         <RouterLink
+          v-if="auth.user?.roles.includes('owner')"
           to="/settings/license"
           class="px-3 py-1.5 rounded-xl bg-red-600 text-white font-semibold whitespace-nowrap self-start sm:self-auto"
         >

@@ -16,9 +16,24 @@ class Store extends Model
         'email', 'address', 'logo_path', 'currency', 'timezone', 'is_active',
     ];
 
+    protected $appends = ['logo_url'];
+
     protected function casts(): array
     {
         return ['is_active' => 'boolean'];
+    }
+
+    public function getLogoUrlAttribute(): ?string
+    {
+        if (empty($this->logo_path)) {
+            return null;
+        }
+
+        if (str_starts_with($this->logo_path, 'http://') || str_starts_with($this->logo_path, 'https://')) {
+            return $this->logo_path;
+        }
+
+        return '/storage/' . ltrim($this->logo_path, '/');
     }
 
     public function branches(): HasMany { return $this->hasMany(Branch::class); }

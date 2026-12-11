@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   ArrowLeft,
   Delete,
@@ -34,9 +34,18 @@ const eligibleStaff = computed(() =>
   (props.binding.staff ?? []).filter((s) => isPinLoginEligible(s))
 );
 
+const storeLogoFailed = ref(false);
+watch(
+  () => props.binding.storeLogoUrl,
+  () => {
+    storeLogoFailed.value = false;
+  }
+);
+
 const selectedStaff = ref<TerminalStaffMember | null>(null);
 const pin = ref('');
 const errorMsg = ref('');
+const deviceNotAuthorized = ref(false);
 const shaking = ref(false);
 const lockoutSeconds = ref(0);
 let lockoutTimer: number | null = null;
@@ -115,6 +124,7 @@ function selectStaff(staff: TerminalStaffMember) {
   selectedStaff.value = staff;
   pin.value = '';
   errorMsg.value = '';
+  deviceNotAuthorized.value = false;
   clearLockoutTimer();
   lockoutSeconds.value = 0;
 }
@@ -123,6 +133,7 @@ function backToStaffList() {
   selectedStaff.value = null;
   pin.value = '';
   errorMsg.value = '';
+  deviceNotAuthorized.value = false;
   clearLockoutTimer();
   lockoutSeconds.value = 0;
 }
@@ -157,6 +168,7 @@ async function submitPin() {
   }
 
   errorMsg.value = '';
+  deviceNotAuthorized.value = false;
   try {
     const loggedUser = await auth.loginWithPin(selectedStaff.value.id, pin.value);
     emit('authenticated', loggedUser);
@@ -166,6 +178,12 @@ async function submitPin() {
 
     const status = err?.response?.status;
     const data = err?.response?.data;
+    if (status === 403 && data?.code === 'DEVICE_NOT_AUTHORIZED') {
+      deviceNotAuthorized.value = true;
+      errorMsg.value =
+        'Perangkat ini belum diaktifkan sebagai terminal resmi toko. Silakan minta Pemilik Toko (Owner) login terlebih dahulu di perangkat ini.';
+      return;
+    }
     if (status === 429) {
       const retrySec = Number(data?.retry_after_seconds) || 60;
       startLockoutCountdown(retrySec);
@@ -221,7 +239,19 @@ onBeforeUnmount(() => {
     <!-- Terminal Info Header -->
     <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3">
       <div class="flex items-center gap-3 min-w-0">
-        <div class="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+        <div
+          v-if="binding.storeLogoUrl && !storeLogoFailed"
+          class="w-10 h-10 rounded-xl bg-white border border-slate-200/80 p-1 shadow-xs flex items-center justify-center shrink-0 overflow-hidden"
+        >
+          <img
+            :src="binding.storeLogoUrl"
+            :alt="binding.storeName"
+            class="w-full h-full object-contain"
+            draggable="false"
+            @error="storeLogoFailed = true"
+          />
+        </div>
+        <div v-else class="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
           <Store class="w-5 h-5" />
         </div>
         <div class="min-w-0">
@@ -319,9 +349,30 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Error / Lockout Alert -->
+      <!-- Error / Lockout / Unauthorized Device Alert -->
       <div
-        v-if="errorMsg || isLockedOut"
+        v-if="deviceNotAuthorized"
+        class="p-3.5 rounded-2xl border bg-amber-50 border-amber-200 text-amber-900 text-xs space-y-2.5"
+      >
+        <div class="flex items-start gap-2.5">
+          <ShieldAlert class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div class="space-y-0.5">
+            <p class="font-bold">Perangkat Belum Terdaftar</p>
+            <p class="leading-relaxed">{{ errorMsg }}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          @click="emit('switch-password')"
+          class="w-full h-9 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          <Mail class="w-3.5 h-3.5" />
+          <span>Login Pemilik Toko (Email &amp; Sandi)</span>
+        </button>
+      </div>
+
+      <div
+        v-else-if="errorMsg || isLockedOut"
         class="p-3 rounded-xl border text-xs font-medium flex items-center gap-2"
         :class="
           isLockedOut

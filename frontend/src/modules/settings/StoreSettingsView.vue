@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import {
   Save,
   Sparkles,
@@ -16,6 +16,8 @@ import {
   Pencil,
   Layers,
   KeyRound,
+  Upload,
+  Trash2,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useAuthStore } from '../../stores/auth';
@@ -53,13 +55,116 @@ const navItems = computed(() => {
 });
 
 const form = reactive({
-  store: { name: '', legal_name: '', phone: '', address: '', currency: 'IDR', timezone: 'Asia/Jakarta' },
+  store: {
+    name: '',
+    legal_name: '',
+    phone: '',
+    address: '',
+    currency: 'IDR',
+    timezone: 'Asia/Jakarta',
+    logo_path: null as string | null,
+    logo_url: null as string | null,
+  },
   settings: {
     tax: { enabled: false, rate_percent: 11, inclusive: false, label: 'PPN' },
     receipt: { paper_size: '58mm', header_text: '', footer_text: '', show_logo: true, show_cashier: true },
     modules: { retail_fashion: false, cafe_restaurant: false, grocery_minimarket: false, service_business: false },
   },
 });
+
+// Store Logo Upload & Delete state
+const logoInputRef = ref<HTMLInputElement | null>(null);
+const logoUploading = ref(false);
+const logoDeleting = ref(false);
+const logoLocalPreview = ref<string | null>(null);
+const logoPreviewError = ref(false);
+const showDeleteLogoConfirm = ref(false);
+
+const displayedLogoUrl = computed(() => logoLocalPreview.value || form.store.logo_url || null);
+
+const storeInitials = computed(() => {
+  const name = (form.store.name || auth.user?.store?.name || 'TK').trim();
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return ((words[0]?.[0] || '') + (words[1]?.[0] || '')).toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase() || 'TK';
+});
+
+function clearLocalLogoPreview() {
+  if (logoLocalPreview.value) {
+    URL.revokeObjectURL(logoLocalPreview.value);
+    logoLocalPreview.value = null;
+  }
+}
+
+function triggerLogoPicker() {
+  if (!canUpdateSettings.value || logoUploading.value) return;
+  logoInputRef.value?.click();
+}
+
+async function handleLogoSelected(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+  if (!allowedTypes.includes(file.type)) {
+    toast.error('Format file harus PNG, JPG, atau WEBP.');
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    toast.error('Ukuran file logo maksimal 2 MB.');
+    return;
+  }
+
+  clearLocalLogoPreview();
+  logoPreviewError.value = false;
+  logoLocalPreview.value = URL.createObjectURL(file);
+  logoUploading.value = true;
+
+  try {
+    const fd = new FormData();
+    fd.append('logo', file);
+    const { data } = await http.post('/store/logo', fd);
+    if (data?.store) {
+      form.store.logo_path = data.store.logo_path ?? null;
+      form.store.logo_url = data.store.logo_url ?? null;
+    }
+    clearLocalLogoPreview();
+    await auth.fetchMe();
+    await auth.refreshTerminalRoster();
+    toast.success('Logo toko berhasil diperbarui.');
+  } catch (err: any) {
+    clearLocalLogoPreview();
+    const errors = err.response?.data?.errors;
+    const first = errors ? Object.values(errors).flat()[0] : null;
+    toast.error(String(first || err.response?.data?.message || 'Gagal mengunggah logo toko.'));
+  } finally {
+    logoUploading.value = false;
+  }
+}
+
+async function confirmDeleteLogo() {
+  if (!canUpdateSettings.value || logoDeleting.value) return;
+  logoDeleting.value = true;
+  try {
+    await http.delete('/store/logo');
+    clearLocalLogoPreview();
+    form.store.logo_path = null;
+    form.store.logo_url = null;
+    logoPreviewError.value = false;
+    showDeleteLogoConfirm.value = false;
+    await auth.fetchMe();
+    await auth.refreshTerminalRoster();
+    toast.success('Logo toko berhasil dihapus.');
+  } catch (err: any) {
+    toast.error(err.response?.data?.message || 'Gagal menghapus logo toko.');
+  } finally {
+    logoDeleting.value = false;
+  }
+}
 
 const businessPresets = [
   {
@@ -333,6 +438,10 @@ function selectTab(key: SettingsTab) {
 onMounted(async () => {
   await loadSettings();
 });
+
+onBeforeUnmount(() => {
+  clearLocalLogoPreview();
+});
 </script>
 
 <template>
@@ -385,7 +494,91 @@ onMounted(async () => {
       <form v-else-if="activeTab === 'profile'" @submit.prevent="save" class="card-surface p-6 space-y-5">
         <div class="border-b border-slate-100 pb-4">
           <h2 class="text-base font-bold text-slate-900">Profil & Identitas Toko</h2>
-          <p class="text-xs text-slate-500 mt-0.5">Informasi ini tampil di header struk, laporan PDF, dan faktur pelanggan.</p>
+          <p class="text-xs text-slate-500 mt-0.5">Informasi ini tampil di sidebar aplikasi, header struk, laporan PDF, dan faktur pelanggan.</p>
+        </div>
+
+        <!-- Section Logo Toko (White-Label Branding) -->
+        <div class="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center gap-4">
+          <div class="w-20 h-20 rounded-2xl border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0 shadow-2xs p-1.5">
+            <img
+              v-if="displayedLogoUrl && !logoPreviewError"
+              :src="displayedLogoUrl"
+              :alt="form.store.name || 'Logo Toko'"
+              class="w-full h-full object-contain"
+              @error="logoPreviewError = true"
+            />
+            <div
+              v-else
+              class="w-full h-full rounded-xl bg-indigo-600 text-white font-bold text-xl tracking-tight flex items-center justify-center"
+            >
+              {{ storeInitials }}
+            </div>
+          </div>
+
+          <div class="flex-1 min-w-0 space-y-2.5">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Logo Toko</h3>
+              <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Format PNG, JPG, atau WEBP (maks. 2 MB). Disarankan rasio 1:1 (persegi) dengan latar transparan. Logo akan tampil di sidebar aplikasi, layar PIN kasir, dan struk belanja.
+              </p>
+            </div>
+
+            <div v-if="canUpdateSettings" class="flex flex-wrap items-center gap-2">
+              <input
+                ref="logoInputRef"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                class="hidden"
+                @change="handleLogoSelected"
+              />
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                :loading="logoUploading"
+                @click="triggerLogoPicker"
+              >
+                <Upload class="w-3.5 h-3.5" />
+                <span>{{ form.store.logo_url ? 'Ganti Logo' : 'Unggah Logo' }}</span>
+              </AppButton>
+
+              <template v-if="form.store.logo_url">
+                <AppButton
+                  v-if="!showDeleteLogoConfirm"
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  class="text-red-600 hover:bg-red-50 hover:text-red-700"
+                  @click="showDeleteLogoConfirm = true"
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                  <span>Hapus Logo</span>
+                </AppButton>
+                <div
+                  v-else
+                  class="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-red-50 border border-red-200 text-xs"
+                >
+                  <span class="font-medium text-red-700">Hapus logo ini?</span>
+                  <AppButton
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    :loading="logoDeleting"
+                    @click="confirmDeleteLogo"
+                  >
+                    Ya, Hapus
+                  </AppButton>
+                  <button
+                    type="button"
+                    class="text-xs font-semibold text-slate-500 hover:text-slate-700 px-1 cursor-pointer"
+                    @click="showDeleteLogoConfirm = false"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </template>
+            </div>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -519,11 +712,19 @@ onMounted(async () => {
               :class="form.settings.receipt.paper_size === '80mm' ? 'w-[285px]' : 'w-[225px]'"
             >
               <div class="text-center space-y-0.5">
-                <div
-                  v-if="form.settings.receipt.show_logo"
-                  class="w-8 h-8 rounded-lg bg-slate-900 text-white font-sans font-extrabold text-xs flex items-center justify-center mx-auto mb-1"
-                >
-                  A2
+                <div v-if="form.settings.receipt.show_logo" class="flex justify-center mb-1.5">
+                  <img
+                    v-if="displayedLogoUrl && !logoPreviewError"
+                    :src="displayedLogoUrl"
+                    :alt="form.store.name || 'Logo Toko'"
+                    class="max-h-12 mx-auto object-contain"
+                  />
+                  <div
+                    v-else
+                    class="w-8 h-8 rounded-lg bg-slate-900 text-white font-sans font-extrabold text-xs flex items-center justify-center mx-auto"
+                  >
+                    {{ storeInitials }}
+                  </div>
                 </div>
                 <p class="font-bold text-xs uppercase">{{ form.store.name || 'NAMA TOKO ANDA' }}</p>
                 <p v-if="form.store.address" class="text-[10px] text-slate-600 leading-tight">{{ form.store.address }}</p>

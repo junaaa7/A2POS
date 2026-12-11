@@ -22,6 +22,7 @@ import {
 import { useAuthStore } from '../../stores/auth';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
+import BrandLogo from '../../components/ui/BrandLogo.vue';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -129,12 +130,8 @@ async function submitRegister() {
     <aside class="hidden lg:flex lg:col-span-5 bg-indigo-600 text-white p-12 flex-col justify-between relative overflow-hidden">
       <div class="absolute -right-24 -top-24 w-80 h-80 rounded-full bg-indigo-500/40 blur-3xl pointer-events-none" />
 
-      <div class="relative z-10 flex items-center gap-3">
-        <div class="w-11 h-11 rounded-2xl bg-white text-indigo-600 font-bold text-lg flex items-center justify-center">A2</div>
-        <div>
-          <p class="font-bold text-xl leading-none">A2POS</p>
-          <p class="text-xs text-indigo-200 mt-0.5">Universal Point of Sale</p>
-        </div>
+      <div class="relative z-10">
+        <BrandLogo variant="full" surface="pill" size="lg" />
       </div>
 
       <div class="relative z-10 space-y-6 my-auto">
@@ -170,12 +167,8 @@ async function submitRegister() {
     <!-- Right 2-Step Registration Form -->
     <main class="lg:col-span-7 flex items-center justify-center p-5 sm:p-8">
       <div class="w-full max-w-xl space-y-5">
-        <div class="lg:hidden flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white font-bold flex items-center justify-center">A2</div>
-          <div>
-            <p class="font-bold text-lg text-slate-900 leading-none">A2POS</p>
-            <p class="text-xs text-slate-500">Daftar Akun Toko Baru</p>
-          </div>
+        <div class="lg:hidden flex justify-center">
+          <BrandLogo variant="horizontal" surface="pill" size="md" subtitle="Daftar Akun Toko Baru" />
         </div>
 
         <div class="card-surface p-6 sm:p-8 space-y-6">

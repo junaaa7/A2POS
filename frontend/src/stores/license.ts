@@ -8,8 +8,20 @@ import {
   type LicenseVerificationStatus,
   type SignedLicensePayload,
 } from '../services/license/LicenseVerifier';
-import { getAppVersion, getDevicePlatform } from '../services/sync/DeviceIdentity';
+import { getAppVersion, getDevicePlatform, getReadableDeviceName } from '../services/sync/DeviceIdentity';
 import { useAuthStore } from './auth';
+
+export interface LicenseActivationItem {
+  id: number;
+  device_fingerprint: string;
+  device_name: string;
+  platform: string | null;
+  app_version: string | null;
+  ip_address: string | null;
+  activated_at: string | null;
+  last_validated_at: string | null;
+  is_current_device: boolean;
+}
 
 const TOKEN_META_KEY = 'license_token';
 const VALIDATED_META_KEY = 'license_last_validated_at';
@@ -20,6 +32,7 @@ export const useLicenseStore = defineStore('license', () => {
   const status = ref<LicenseVerificationStatus | 'device_not_bound'>('valid');
   const payload = ref<SignedLicensePayload | null>(null);
   const serverSummary = ref<any>(null);
+  const activations = ref<LicenseActivationItem[]>([]);
   const latestVersion = ref<any>(null);
   const lastValidatedAt = ref<string | null>(null);
   const daysRemaining = ref<number | null>(null);
@@ -28,6 +41,7 @@ export const useLicenseStore = defineStore('license', () => {
   const statusMessage = ref<string>('');
   const deviceFingerprint = ref<string>('');
   const loading = ref<boolean>(false);
+  const unbindingId = ref<number | null>(null);
   const downloadingBackup = ref<boolean>(false);
 
   let listenerRegistered = false;
@@ -155,11 +169,49 @@ export const useLicenseStore = defineStore('license', () => {
     }
   }
 
+  async function applySignedToken(signedToken: string, serverLicense?: any, serverPayload?: any) {
+    const fp = await getDeviceFingerprint();
+    deviceFingerprint.value = fp;
+
+    if (serverLicense) {
+      serverSummary.value = serverLicense;
+    }
+
+    const verified = verifySignedLicenseToken(signedToken, fp, true);
+    payload.value = verified.payload ?? serverPayload ?? null;
+    signatureVerified.value = verified.valid;
+    daysRemaining.value = verified.daysRemaining;
+    graceDaysRemaining.value = verified.graceDaysRemaining;
+    status.value = verified.valid ? 'valid' : verified.status;
+    statusMessage.value = verified.message;
+
+    const nowIso = new Date().toISOString();
+    lastValidatedAt.value = nowIso;
+    await db.meta.bulkPut([
+      { key: TOKEN_META_KEY, value: signedToken, updated_at: nowIso },
+      { key: VALIDATED_META_KEY, value: nowIso, updated_at: nowIso },
+    ]);
+  }
+
   async function fetchServerStatus() {
     if (!auth.isAuthenticated || isSuperAdmin.value || !navigator.onLine) return;
     const { data } = await http.get('/licenses/status');
     latestVersion.value = data.latest_version ?? null;
+    activations.value = Array.isArray(data.activations) ? data.activations : [];
     applyServerSummaryStatus(data.license ?? null);
+  }
+
+  async function unbindDevice(activationId: number) {
+    unbindingId.value = activationId;
+    try {
+      const { data } = await http.delete(`/licenses/devices/${activationId}`);
+      activations.value = Array.isArray(data.activations) ? data.activations : [];
+      applyServerSummaryStatus(data.license ?? null);
+      await auth.fetchMe();
+      return data;
+    } finally {
+      unbindingId.value = null;
+    }
   }
 
   async function activate(licenseKey: string) {
@@ -171,7 +223,7 @@ export const useLicenseStore = defineStore('license', () => {
       const { data } = await http.post('/licenses/activate', {
         license_key: licenseKey.trim().toUpperCase(),
         device_fingerprint: fp,
-        device_name: navigator.userAgent.slice(0, 120),
+        device_name: getReadableDeviceName(),
         platform: getDevicePlatform(),
         app_version: getAppVersion(),
       });
@@ -180,23 +232,11 @@ export const useLicenseStore = defineStore('license', () => {
       latestVersion.value = data.latest_version ?? null;
 
       if (data.signed_token) {
-        const verified = verifySignedLicenseToken(data.signed_token, fp, true);
-        payload.value = verified.payload ?? data.payload ?? null;
-        signatureVerified.value = verified.valid;
-        daysRemaining.value = verified.daysRemaining;
-        graceDaysRemaining.value = verified.graceDaysRemaining;
-        status.value = verified.valid ? 'valid' : verified.status;
-        statusMessage.value = verified.message;
-
-        const nowIso = new Date().toISOString();
-        lastValidatedAt.value = nowIso;
-        await db.meta.bulkPut([
-          { key: TOKEN_META_KEY, value: data.signed_token, updated_at: nowIso },
-          { key: VALIDATED_META_KEY, value: nowIso, updated_at: nowIso },
-        ]);
+        await applySignedToken(data.signed_token, data.license, data.payload);
       }
 
       await auth.fetchMe();
+      await fetchServerStatus();
       return data;
     } finally {
       loading.value = false;
@@ -213,7 +253,7 @@ export const useLicenseStore = defineStore('license', () => {
 
       const { data } = await http.post('/licenses/validate', {
         device_fingerprint: fp,
-        device_name: navigator.userAgent.slice(0, 120),
+        device_name: getReadableDeviceName(),
         platform: getDevicePlatform(),
         app_version: getAppVersion(),
       });
@@ -294,6 +334,7 @@ export const useLicenseStore = defineStore('license', () => {
     status,
     payload,
     serverSummary,
+    activations,
     latestVersion,
     lastValidatedAt,
     daysRemaining,
@@ -302,13 +343,16 @@ export const useLicenseStore = defineStore('license', () => {
     statusMessage,
     deviceFingerprint,
     loading,
+    unbindingId,
     downloadingBackup,
     isSuperAdmin,
     isEnforced,
     isReadOnlyMode,
     isExpiringSoon,
+    applySignedToken,
     hydrateAndVerify,
     fetchServerStatus,
+    unbindDevice,
     activate,
     validateOnline,
     downloadBackup,

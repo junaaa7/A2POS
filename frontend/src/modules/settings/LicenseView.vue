@@ -8,11 +8,15 @@ import {
   Download,
   HardDrive,
   Laptop,
+  Monitor,
+  Smartphone,
+  Unlink,
   CalendarClock,
   WifiOff,
   CheckCircle2,
+  AlertTriangle,
 } from 'lucide-vue-next';
-import { useLicenseStore } from '../../stores/license';
+import { useLicenseStore, type LicenseActivationItem } from '../../stores/license';
 import { useAuthStore } from '../../stores/auth';
 import { useSyncStore } from '../../stores/sync';
 import { useToast } from '../../composables/useToast';
@@ -25,11 +29,39 @@ const sync = useSyncStore();
 const toast = useToast();
 
 const licenseKeyInput = ref('');
+const unbindTarget = ref<LicenseActivationItem | null>(null);
 
-const canActivate = computed(
-  () => auth.can('settings.update') || auth.user?.roles.some((r) => ['owner', 'admin'].includes(r))
-);
-const canBackup = computed(() => auth.can('reports.view') || auth.can('settings.view'));
+const isOwner = computed(() => auth.user?.roles?.includes('owner') ?? false);
+const canActivate = computed(() => isOwner.value);
+const canBackup = computed(() => isOwner.value);
+
+function isMobilePlatform(platform: string | null | undefined): boolean {
+  const p = (platform || '').toLowerCase();
+  return p.includes('android') || p.includes('ios') || p.includes('mobile');
+}
+
+const formatShortDateTime = (raw: string | null | undefined) => {
+  if (!raw) return '—';
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(raw));
+};
+
+async function confirmUnbindDevice() {
+  if (!unbindTarget.value || !isOwner.value) return;
+  try {
+    const targetName = unbindTarget.value.device_name;
+    await license.unbindDevice(unbindTarget.value.id);
+    unbindTarget.value = null;
+    toast.success(`Perangkat "${targetName}" berhasil dilepas. Slot kuota kini tersedia kembali.`);
+  } catch (err: any) {
+    toast.error(err.response?.data?.message || 'Gagal melepas perangkat dari lisensi.');
+  }
+}
 
 const displayLicense = computed(() => license.serverSummary ?? license.payload ?? auth.user?.license ?? null);
 
@@ -78,7 +110,7 @@ const formatDate = (raw: string | null | undefined) => {
 };
 
 async function handleActivate() {
-  if (!licenseKeyInput.value.trim()) return;
+  if (!canActivate.value || !licenseKeyInput.value.trim()) return;
   try {
     await license.activate(licenseKeyInput.value);
     licenseKeyInput.value = '';
@@ -107,6 +139,7 @@ async function handleValidate() {
 }
 
 async function handleDownloadBackup() {
+  if (!canBackup.value) return;
   try {
     await license.downloadBackup();
     toast.success('File cadangan data toko (.zip) berhasil diunduh.');
@@ -244,7 +277,7 @@ onMounted(async () => {
           <div>
             <h3 class="text-sm font-bold text-slate-900">Aktivasi / Perbarui License Key</h3>
             <p class="text-xs text-slate-500 mt-0.5">
-              Masukkan license key komersial A2POS untuk mengikat perangkat ini dan menerbitkan token Ed25519 offline.
+              Perangkat ini otomatis terikat saat Anda login. Gunakan kolom di bawah hanya jika Anda ingin memasukkan License Key baru dari tim A2POS.
             </p>
           </div>
           <div class="flex flex-col sm:flex-row gap-2.5 max-w-2xl">
@@ -267,6 +300,80 @@ onMounted(async () => {
           </div>
         </form>
       </div>
+    </section>
+
+    <!-- Perangkat Terikat pada Lisensi Ini (Khusus Owner) -->
+    <section v-if="isOwner" class="card-surface overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-base font-bold text-slate-900">Perangkat Terikat pada Lisensi Ini</h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            Admin dan Kasir hanya dapat masuk dari perangkat yang sudah diaktifkan oleh Pemilik Toko. Lepas perangkat lama jika sudah tidak digunakan.
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/80 pos-num">
+            {{ displayLicense?.active_devices ?? license.activations.length }} / {{ displayLicense?.max_devices ?? 0 }} Perangkat
+          </span>
+          <AppButton
+            variant="secondary"
+            size="sm"
+            :disabled="!sync.isOnline || license.loading"
+            @click="license.fetchServerStatus()"
+          >
+            <RefreshCw class="w-3.5 h-3.5" /> Segarkan
+          </AppButton>
+        </div>
+      </div>
+
+      <div v-if="license.activations.length === 0" class="p-8 text-center text-xs text-slate-400">
+        Belum ada perangkat yang terikat pada lisensi ini.
+      </div>
+
+      <ul v-else class="divide-y divide-slate-100">
+        <li
+          v-for="act in license.activations"
+          :key="act.id"
+          class="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+        >
+          <div class="flex items-start gap-3.5 min-w-0">
+            <div
+              class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+              :class="act.is_current_device ? 'bg-green-50 text-green-600 border border-green-200/80' : 'bg-slate-100 text-slate-600'"
+            >
+              <Smartphone v-if="isMobilePlatform(act.platform)" class="w-5 h-5" />
+              <Monitor v-else class="w-5 h-5" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <p class="text-sm font-bold text-slate-900 truncate">{{ act.device_name }}</p>
+                <span
+                  v-if="act.is_current_device"
+                  class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-green-100 text-green-800 border border-green-200"
+                >
+                  Perangkat Ini
+                </span>
+              </div>
+              <p class="text-[11px] font-mono text-slate-400 mt-0.5 truncate" :title="act.device_fingerprint">
+                FP: {{ act.device_fingerprint.slice(0, 22) }}{{ act.device_fingerprint.length > 22 ? '...' : '' }}
+              </p>
+              <p class="text-[11px] text-slate-500 mt-0.5 pos-num">
+                Terakhir aktif: {{ formatShortDateTime(act.last_validated_at || act.activated_at) }}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            :disabled="!sync.isOnline || license.unbindingId === act.id"
+            @click="unbindTarget = act"
+            class="px-3 py-2 rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100/80 text-red-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 self-start sm:self-center transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+          >
+            <Unlink class="w-3.5 h-3.5" />
+            <span>Lepas Perangkat</span>
+          </button>
+        </li>
+      </ul>
     </section>
 
     <!-- Backup Data Toko (Selalu Tersedia Bahkan Saat Expired!) -->
@@ -299,5 +406,40 @@ onMounted(async () => {
         <Download class="w-4 h-4" /> Unduh Full Backup (.zip)
       </AppButton>
     </section>
+
+    <!-- Modal Konfirmasi Lepas Perangkat -->
+    <Teleport to="body">
+      <div
+        v-if="unbindTarget"
+        @click.self="unbindTarget = null"
+        class="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+      >
+        <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+              <AlertTriangle class="w-5 h-5" />
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Lepas Perangkat Ini?</h3>
+              <p class="text-xs font-semibold text-slate-700 mt-1">{{ unbindTarget.device_name }}</p>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+                Lepas perangkat ini dari lisensi? Staf di perangkat tersebut tidak akan bisa login lagi sampai diaktifkan ulang oleh Owner.
+              </p>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <AppButton variant="secondary" size="sm" @click="unbindTarget = null">Batal</AppButton>
+            <AppButton
+              variant="danger"
+              size="sm"
+              :loading="license.unbindingId === unbindTarget.id"
+              @click="confirmUnbindDevice"
+            >
+              <Unlink class="w-3.5 h-3.5" /> Ya, Lepas Perangkat
+            </AppButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

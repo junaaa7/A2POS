@@ -532,4 +532,109 @@ class Phase6LicenseAndSuperAdminTest extends TestCase
             'status' => 'active',
         ]);
     }
+
+    public function test_license_activation_and_full_backup_are_strictly_owner_only_while_heartbeat_works_for_staff(): void
+    {
+        $adminA = User::create([
+            'tenant_id' => $this->tenantA->id,
+            'store_id' => $this->storeA->id,
+            'branch_id' => $this->branchA->id,
+            'name' => 'Admin Alpha',
+            'email' => 'admina@p6.id',
+            'password' => 'Password#123',
+        ]);
+        $adminA->roles()->sync([Role::where('name', 'admin')->first()->id]);
+
+        $plan = Plan::where('code', 'business')->firstOrFail();
+
+        // Terbitkan lisensi untuk Tenant A
+        $genRes = $this->actingAs($this->superAdmin, 'sanctum')
+            ->postJson('/api/v1/super-admin/licenses', [
+                'tenant_id' => $this->tenantA->id,
+                'plan_id' => $plan->id,
+            ])
+            ->assertCreated();
+        $licenseKey = $genRes->json('data.license_key');
+        $licenseId = $genRes->json('data.id');
+
+        // 1 & 2. Admin dan Kasir DITOLAK mengunduh Full Backup Data -> 403
+        $this->actingAs($adminA, 'sanctum')
+            ->getJson('/api/v1/exports/backup')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Hanya Pemilik Toko (Owner) yang diizinkan mengunduh backup data toko.');
+
+        $this->actingAs($this->cashierA, 'sanctum')
+            ->getJson('/api/v1/exports/backup')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Hanya Pemilik Toko (Owner) yang diizinkan mengunduh backup data toko.');
+
+        // 3. Admin dan Kasir DITOLAK mengaktivasi lisensi -> 403
+        $this->actingAs($adminA, 'sanctum')
+            ->postJson('/api/v1/licenses/activate', [
+                'license_key' => $licenseKey,
+                'device_fingerprint' => 'fp-admin-attempt-01',
+            ])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Hanya Pemilik Toko (Owner) yang dapat mengelola aktivasi lisensi.');
+
+        $this->actingAs($this->cashierA, 'sanctum')
+            ->postJson('/api/v1/licenses/activate', [
+                'license_key' => $licenseKey,
+                'device_fingerprint' => 'fp-cashier-attempt-01',
+            ])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Hanya Pemilik Toko (Owner) yang dapat mengelola aktivasi lisensi.');
+
+        // 4. Owner SUKSES penuh aktivasi lisensi & unduh backup (termasuk saat lisensi expired)
+        $this->actingAs($this->ownerA, 'sanctum')
+            ->postJson('/api/v1/licenses/activate', [
+                'license_key' => $licenseKey,
+                'device_fingerprint' => 'fp-owner-terminal-01',
+            ])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $backupOk = $this->actingAs($this->ownerA, 'sanctum')->get('/api/v1/exports/backup');
+        $backupOk->assertOk();
+        $this->assertStringStartsWith('PK', (string) file_get_contents($backupOk->getFile()->getPathname()));
+
+        // 5. Heartbeat & status lisensi TETAP 200 OK untuk Admin dan Kasir
+        $this->actingAs($adminA, 'sanctum')
+            ->getJson('/api/v1/licenses/status')
+            ->assertOk()
+            ->assertJsonPath('license.license_key', $licenseKey);
+
+        $this->actingAs($this->cashierA, 'sanctum')
+            ->getJson('/api/v1/licenses/status')
+            ->assertOk()
+            ->assertJsonPath('license.license_key', $licenseKey);
+
+        $this->actingAs($adminA, 'sanctum')
+            ->postJson('/api/v1/licenses/validate', [
+                'device_fingerprint' => 'fp-owner-terminal-01',
+            ])
+            ->assertOk()
+            ->assertJsonPath('valid', true);
+
+        $this->actingAs($this->cashierA, 'sanctum')
+            ->postJson('/api/v1/licenses/validate', [
+                'device_fingerprint' => 'fp-owner-terminal-01',
+            ])
+            ->assertOk()
+            ->assertJsonPath('valid', true);
+
+        // Saat lisensi expired, Owner tetap bisa backup sedangkan Admin tetap ditolak 403
+        License::withoutGlobalScopes()->whereKey($licenseId)->update([
+            'status' => 'expired',
+            'expires_at' => now()->subDay(),
+        ]);
+
+        $expiredBackupOwner = $this->actingAs($this->ownerA, 'sanctum')->get('/api/v1/exports/backup');
+        $expiredBackupOwner->assertOk();
+        $this->assertStringStartsWith('PK', (string) file_get_contents($expiredBackupOwner->getFile()->getPathname()));
+
+        $this->actingAs($adminA, 'sanctum')
+            ->getJson('/api/v1/exports/backup')
+            ->assertForbidden();
+    }
 }

@@ -34,10 +34,25 @@ class AuthController extends Controller
     {
         $result = $this->registerService->register($request->validated());
 
+        $fingerprint = $this->licenseService->resolveDeviceFingerprint($request);
+        $deviceName = $request->string('device_name', 'web-browser')->toString();
+        $deviceAuth = $fingerprint
+            ? $this->licenseService->authorizeDeviceForLogin(
+                user: $result['user'],
+                deviceFingerprint: $fingerprint,
+                deviceName: $deviceName,
+                platform: $request->header('X-Device-Platform', 'web-pwa'),
+                appVersion: $request->header('X-App-Version', '1.0.0')
+            )
+            : ['signed_token' => null, 'payload' => null];
+
         return response()->json([
             'message' => 'Pendaftaran akun & toko berhasil.',
             'token' => $result['token'],
             'user' => $this->formatUserPayload($result['user']),
+            'license_token' => $deviceAuth['signed_token'],
+            'signed_token' => $deviceAuth['signed_token'],
+            'license_payload' => $deviceAuth['payload'],
         ], 201);
     }
 
@@ -59,12 +74,26 @@ class AuthController extends Controller
             return response()->json(['message' => 'Akun toko sedang ditangguhkan.'], 403);
         }
 
+        $fingerprint = $this->licenseService->resolveDeviceFingerprint($request);
+        $deviceName = $request->string('device_name', 'web-browser')->toString();
+
+        $deviceAuth = $this->licenseService->authorizeDeviceForLogin(
+            user: $user,
+            deviceFingerprint: $fingerprint,
+            deviceName: $deviceName,
+            platform: $request->header('X-Device-Platform', 'web-pwa'),
+            appVersion: $request->header('X-App-Version', '1.0.0')
+        );
+
         $user->update(['last_login_at' => now()]);
-        $token = $user->createToken($request->string('device_name', 'web-browser')->toString())->plainTextToken;
+        $token = $user->createToken($deviceName)->plainTextToken;
 
         return response()->json([
             'token' => $token,
             'user' => $this->formatUserPayload($user),
+            'license_token' => $deviceAuth['signed_token'],
+            'signed_token' => $deviceAuth['signed_token'],
+            'license_payload' => $deviceAuth['payload'],
         ]);
     }
 
@@ -104,6 +133,7 @@ class AuthController extends Controller
             'terminal' => [
                 'tenant_code' => $actor->tenant?->code,
                 'store_name' => $actor->store?->name ?? $actor->tenant?->name,
+                'store_logo_url' => $actor->store?->logo_url,
                 'branch_id' => $branch?->id ?? $actor->branch_id,
                 'branch_name' => $branch?->name ?? $actor->branch?->name,
             ],
@@ -120,12 +150,18 @@ class AuthController extends Controller
             pin: $validated['pin'],
             branchId: isset($validated['branch_id']) ? (int) $validated['branch_id'] : null,
             deviceName: $validated['device_name'] ?? null,
-            ipAddress: $request->ip()
+            ipAddress: $request->ip(),
+            deviceFingerprint: $this->licenseService->resolveDeviceFingerprint($request),
+            platform: $request->header('X-Device-Platform', 'web-pwa'),
+            appVersion: $request->header('X-App-Version', '1.0.0')
         );
 
         return response()->json([
             'token' => $result['token'],
             'user' => $this->formatUserPayload($result['user']),
+            'license_token' => $result['signed_token'] ?? null,
+            'signed_token' => $result['signed_token'] ?? null,
+            'license_payload' => $result['license_payload'] ?? null,
         ]);
     }
 

@@ -6,6 +6,7 @@ use App\Domain\Tenant\StoreSettingService;
 use App\Domain\Tenant\TenantContext;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Settings\UpdateStoreSettingsRequest;
+use App\Http\Requests\Settings\UploadStoreLogoRequest;
 use App\Models\Store;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -54,6 +55,28 @@ class StoreSettingController extends Controller
         return response()->json([
             'message' => 'Preset profil bisnis berhasil diterapkan.',
             'preset' => $validated['preset'],
+            ...$updated,
+        ]);
+    }
+
+    public function uploadLogo(UploadStoreLogoRequest $request): JsonResponse
+    {
+        $store = Store::findOrFail($this->context->storeId());
+        $updated = $this->service->uploadLogo($store, $request->file('logo'));
+
+        return response()->json([
+            'message' => 'Logo toko berhasil diperbarui.',
+            ...$updated,
+        ]);
+    }
+
+    public function deleteLogo(): JsonResponse
+    {
+        $store = Store::findOrFail($this->context->storeId());
+        $updated = $this->service->deleteLogo($store);
+
+        return response()->json([
+            'message' => 'Logo toko berhasil dihapus.',
             ...$updated,
         ]);
     }

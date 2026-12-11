@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\License\LicenseService;
 use App\Http\Controllers\Controller;
+use App\Models\LicenseActivation;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -15,11 +16,39 @@ class LicenseController extends Controller
     {
         $user = $request->user();
         $license = $this->service->findPrimaryLicenseForTenant($user->tenant_id);
+        $currentFp = $this->service->resolveDeviceFingerprint($request);
 
         return response()->json([
             'enforced' => (bool) config('a2pos.license.enforce', true),
             'license' => $this->service->formatLicenseSummary($license),
+            'activations' => $this->service->listActiveActivations($license, $currentFp),
             'latest_version' => $this->service->getLatestAppVersion(),
+        ]);
+    }
+
+    public function unbindDevice(Request $request, LicenseActivation $activation): JsonResponse
+    {
+        $user = $request->user();
+
+        if (!$user->hasRole('owner')) {
+            return response()->json([
+                'message' => 'Hanya Pemilik Toko (Owner) yang dapat melepas perangkat dari lisensi.',
+            ], 403);
+        }
+
+        if ((int) $activation->tenant_id !== (int) $user->tenant_id) {
+            return response()->json([
+                'message' => 'Perangkat tidak ditemukan pada lisensi toko Anda.',
+            ], 404);
+        }
+
+        $currentFp = $this->service->resolveDeviceFingerprint($request);
+        $updated = $this->service->unbindDeviceByOwner($activation, $user, $currentFp);
+
+        return response()->json([
+            'message' => 'Perangkat berhasil dilepas dari lisensi. Slot kuota perangkat kini tersedia kembali.',
+            'license' => $updated['license'],
+            'activations' => $updated['activations'],
         ]);
     }
 
@@ -27,9 +56,9 @@ class LicenseController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasPermission('settings.update') && !$user->hasAnyRole(['owner', 'admin'])) {
+        if (!$user->hasRole('owner')) {
             return response()->json([
-                'message' => 'Hanya Owner atau Admin toko yang dapat mengaktivasi lisensi.',
+                'message' => 'Hanya Pemilik Toko (Owner) yang dapat mengelola aktivasi lisensi.',
             ], 403);
         }
 
@@ -77,6 +106,9 @@ class LicenseController extends Controller
             $request->user()
         );
 
-        return response()->json($result);
+        $status = (int) ($result['http_status'] ?? 200);
+        unset($result['http_status']);
+
+        return response()->json($result, $status);
     }
 }

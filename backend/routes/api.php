@@ -46,14 +46,25 @@ Route::prefix('v1')->group(function () {
         Route::get('/auth/branch-staff', [AuthController::class, 'branchStaff']);
         Route::post('/auth/change-pin', [AuthController::class, 'changePin'])->middleware('throttle:10,1');
 
-        // App Version, Tenant License & Full Data Backup (selalu dapat diakses saat lisensi kedaluwarsa)
+        // App Version, Tenant License & Full Data Backup (selalu dapat diakses saat lisensi kedaluwarsa; aktivasi, lepas perangkat & backup ketat hanya Owner)
         Route::get('/app/version', [AppVersionController::class, 'latest']);
         Route::get('/licenses/status', [LicenseController::class, 'status']);
-        Route::post('/licenses/activate', [LicenseController::class, 'activate'])->middleware('throttle:10,1');
+        Route::post('/licenses/activate', [LicenseController::class, 'activate'])
+            ->middleware(['role:owner,license_activate', 'throttle:10,1']);
         Route::post('/licenses/validate', [LicenseController::class, 'validateLicense']);
-        Route::get('/exports/backup', [BackupController::class, 'download']);
+        Route::delete('/licenses/devices/{activation}', [LicenseController::class, 'unbindDevice'])
+            ->middleware('role:owner,device_unbind')
+            ->whereNumber('activation');
+        Route::get('/exports/backup', [BackupController::class, 'download'])
+            ->middleware('role:owner,backup');
 
-        // Store Settings & Business Presets
+        // Store Settings, Logo & Business Presets
+        Route::get('/store', [StoreSettingController::class, 'show'])
+            ->middleware('permission:settings.view');
+        Route::post('/store/logo', [StoreSettingController::class, 'uploadLogo'])
+            ->middleware('permission:settings.update');
+        Route::delete('/store/logo', [StoreSettingController::class, 'deleteLogo'])
+            ->middleware('permission:settings.update');
         Route::get('/settings/store', [StoreSettingController::class, 'show'])
             ->middleware('permission:settings.view');
         Route::put('/settings/store', [StoreSettingController::class, 'update'])

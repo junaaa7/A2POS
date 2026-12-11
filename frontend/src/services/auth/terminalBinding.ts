@@ -9,6 +9,7 @@ export interface TerminalStaffMember {
 export interface TerminalBinding {
   tenantCode: string;
   storeName: string;
+  storeLogoUrl?: string | null;
   branchId: number | null;
   branchName: string;
   updatedAt: string;
@@ -50,7 +51,8 @@ export function getTerminalBinding(): TerminalBinding | null {
     }
     return {
       tenantCode: parsed.tenantCode.trim(),
-      storeName: String(parsed.storeName || 'A2POS Store'),
+      storeName: String(parsed.storeName || 'Toko Anda'),
+      storeLogoUrl: typeof parsed.storeLogoUrl === 'string' && parsed.storeLogoUrl.trim() ? parsed.storeLogoUrl.trim() : null,
       branchId: parsed.branchId !== undefined && parsed.branchId !== null ? Number(parsed.branchId) : null,
       branchName: String(parsed.branchName || 'Cabang Utama'),
       updatedAt: String(parsed.updatedAt || new Date().toISOString()),
@@ -64,7 +66,8 @@ export function getTerminalBinding(): TerminalBinding | null {
 export function saveTerminalBinding(binding: TerminalBinding): TerminalBinding {
   const sanitized: TerminalBinding = {
     tenantCode: binding.tenantCode.trim(),
-    storeName: String(binding.storeName || 'A2POS Store'),
+    storeName: String(binding.storeName || 'Toko Anda'),
+    storeLogoUrl: typeof binding.storeLogoUrl === 'string' && binding.storeLogoUrl.trim() ? binding.storeLogoUrl.trim() : null,
     branchId: binding.branchId !== undefined && binding.branchId !== null ? Number(binding.branchId) : null,
     branchName: String(binding.branchName || 'Cabang Utama'),
     updatedAt: binding.updatedAt || new Date().toISOString(),

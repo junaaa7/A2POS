@@ -7,6 +7,8 @@ import {
   saveTerminalBinding,
   type TerminalBinding,
 } from '../services/auth/terminalBinding';
+import { getDeviceFingerprint } from '../services/license/DeviceFingerprint';
+import { getReadableDeviceName } from '../services/sync/DeviceIdentity';
 import { useLicenseStore } from './license';
 
 export interface UserSession {
@@ -17,7 +19,16 @@ export interface UserSession {
   roles: string[];
   permissions: string[];
   tenant: { id: number; code: string; name: string; business_type: string; status: string } | null;
-  store: { id: number; name: string; currency: string; timezone: string; address?: string; phone?: string } | null;
+  store: {
+    id: number;
+    name: string;
+    currency: string;
+    timezone: string;
+    address?: string;
+    phone?: string;
+    logo_path?: string | null;
+    logo_url?: string | null;
+  } | null;
   branch: { id: number; code: string; name: string; is_main: boolean } | null;
   settings: {
     tax: { enabled: boolean; rate_percent: number; inclusive: boolean; label: string };
@@ -108,7 +119,8 @@ export const useAuthStore = defineStore('auth', () => {
       if (term?.tenant_code) {
         terminalBinding.value = saveTerminalBinding({
           tenantCode: term.tenant_code,
-          storeName: term.store_name || user.value.store?.name || 'A2POS Store',
+          storeName: term.store_name || user.value.store?.name || 'Toko Anda',
+          storeLogoUrl: term.store_logo_url ?? user.value.store?.logo_url ?? null,
           branchId: term.branch_id ?? user.value.branch?.id ?? null,
           branchName: term.branch_name || user.value.branch?.name || 'Cabang Utama',
           updatedAt: new Date().toISOString(),
@@ -135,12 +147,19 @@ export const useAuthStore = defineStore('auth', () => {
   async function login(email: string, password: string) {
     loading.value = true;
     try {
+      const fingerprint = await getDeviceFingerprint();
       const { data } = await http.post('/auth/login', {
         email,
         password,
-        device_name: navigator.userAgent.slice(0, 100),
+        device_fingerprint: fingerprint,
+        device_name: getReadableDeviceName(),
       });
       applySession(data.token, data.user);
+      const signedToken = data.license_token || data.signed_token;
+      if (signedToken) {
+        const licenseStore = useLicenseStore();
+        await licenseStore.applySignedToken(signedToken, data.user?.license, data.license_payload);
+      }
       await refreshTerminalRoster();
     } finally {
       loading.value = false;
@@ -155,18 +174,25 @@ export const useAuthStore = defineStore('auth', () => {
 
     loading.value = true;
     try {
+      const fingerprint = await getDeviceFingerprint();
       const { data } = await http.post('/auth/pin-login', {
         tenant_code: binding.tenantCode,
         user_id: userId,
         pin,
         branch_id: binding.branchId,
-        device_name: navigator.userAgent.slice(0, 100),
+        device_fingerprint: fingerprint,
+        device_name: getReadableDeviceName(),
       });
       applySession(data.token, data.user, binding.branchId);
 
-      // Muat ulang status lisensi & roster staf secara non-blocking
+      // Simpan token Ed25519 offline segera jika dikirim server & muat ulang roster staf
       const licenseStore = useLicenseStore();
-      void licenseStore.hydrateAndVerify();
+      const signedToken = data.license_token || data.signed_token;
+      if (signedToken) {
+        await licenseStore.applySignedToken(signedToken, data.user?.license, data.license_payload);
+      } else {
+        void licenseStore.hydrateAndVerify();
+      }
       void refreshTerminalRoster();
 
       return data.user as UserSession;
@@ -187,11 +213,18 @@ export const useAuthStore = defineStore('auth', () => {
   }) {
     loading.value = true;
     try {
+      const fingerprint = await getDeviceFingerprint();
       const { data } = await http.post('/auth/register', {
         ...payload,
-        device_name: navigator.userAgent.slice(0, 100),
+        device_fingerprint: fingerprint,
+        device_name: getReadableDeviceName(),
       });
       applySession(data.token, data.user);
+      const signedToken = data.license_token || data.signed_token;
+      if (signedToken) {
+        const licenseStore = useLicenseStore();
+        await licenseStore.applySignedToken(signedToken, data.user?.license, data.license_payload);
+      }
       await refreshTerminalRoster();
     } finally {
       loading.value = false;

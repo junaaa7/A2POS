@@ -4,6 +4,7 @@ namespace App\Domain\License;
 
 use App\Domain\Audit\AuditService;
 use App\Models\ApplicationVersion;
+use App\Models\AuditLog;
 use App\Models\License;
 use App\Models\LicenseActivation;
 use App\Models\LicenseLog;
@@ -11,6 +12,8 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Tenant;
 use App\Models\User;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -22,6 +25,312 @@ class LicenseService
         private readonly LicenseKeyGenerator $keyGenerator,
         private readonly AuditService $audit
     ) {}
+
+    public function resolveDeviceFingerprint(Request $request): ?string
+    {
+        $raw = $request->input('device_fingerprint')
+            ?? $request->header('X-Device-Fingerprint')
+            ?? $request->header('X-Device-ID');
+
+        if (!is_string($raw)) {
+            return null;
+        }
+
+        $clean = substr(trim($raw), 0, 128);
+
+        return $clean !== '' ? $clean : null;
+    }
+
+    /**
+     * Smart Device Authorization (Opsi B):
+     * - super_admin: bebas device binding.
+     * - owner: auto-bind otomatis jika lisensi aktif & kuota tersedia; tolak 403 DEVICE_QUOTA_EXCEEDED jika penuh;
+     *          tetap diizinkan login read-only saat expired/unlicensed (Graceful Degradation).
+     * - admin/cashier: wajib memakai perangkat yang sudah diotorisasi (is_active = true); tolak 403 DEVICE_NOT_AUTHORIZED jika tidak.
+     *
+     * @return array{authorized: bool, signed_token: ?string, payload: ?array<string, mixed>, activation: ?LicenseActivation}
+     */
+    public function authorizeDeviceForLogin(
+        User $user,
+        ?string $deviceFingerprint,
+        ?string $deviceName = null,
+        ?string $platform = null,
+        ?string $appVersion = null
+    ): array {
+        if ($user->hasRole('super_admin')) {
+            return ['authorized' => true, 'signed_token' => null, 'payload' => null, 'activation' => null];
+        }
+
+        $license = $this->findPrimaryLicenseForTenant($user->tenant_id);
+
+        if ($license && $license->status === 'active' && $license->isExpired()) {
+            $license->update(['status' => 'expired']);
+            if ($license->tenant && $license->tenant->status === 'active') {
+                $license->tenant->update(['status' => 'expired']);
+            }
+            $this->logEvent($license, 'expired', $user->id, $deviceFingerprint);
+            $license->refresh();
+        }
+
+        // Kompatibilitas lingkungan uji non-licensed (phpunit.xml A2POS_LICENSE_ENFORCE=false tanpa record lisensi)
+        if (!config('a2pos.license.enforce', true) && !$license) {
+            return ['authorized' => true, 'signed_token' => null, 'payload' => null, 'activation' => null];
+        }
+
+        $cleanFingerprint = $deviceFingerprint !== null ? substr(trim($deviceFingerprint), 0, 128) : null;
+        if ($cleanFingerprint === '') {
+            $cleanFingerprint = null;
+        }
+        $cleanDeviceName = $deviceName !== null && trim($deviceName) !== ''
+            ? substr(trim($deviceName), 0, 150)
+            : null;
+
+        // 1. ROLE OWNER
+        if ($user->hasRole('owner')) {
+            // Graceful Degradation: saat tidak ada lisensi / expired / suspended / revoked, Owner tetap boleh login read-only
+            if (!$license || $license->status !== 'active' || $license->isExpired()) {
+                return ['authorized' => true, 'signed_token' => null, 'payload' => null, 'activation' => null];
+            }
+
+            if ($cleanFingerprint === null) {
+                return ['authorized' => true, 'signed_token' => null, 'payload' => null, 'activation' => null];
+            }
+
+            return DB::transaction(function () use ($license, $user, $cleanFingerprint, $cleanDeviceName, $platform, $appVersion) {
+                /** @var License $lockedLicense */
+                $lockedLicense = License::withoutGlobalScopes()
+                    ->with(['plan', 'tenant'])
+                    ->whereKey($license->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $existing = LicenseActivation::withoutGlobalScopes()
+                    ->where('license_id', $lockedLicense->id)
+                    ->where('device_fingerprint', $cleanFingerprint)
+                    ->first();
+
+                $now = now();
+                $ip = request()?->ip();
+
+                if ($existing && $existing->is_active) {
+                    $existing->update([
+                        'device_name' => $cleanDeviceName ?? $existing->device_name,
+                        'platform' => $platform ?? $existing->platform,
+                        'app_version' => $appVersion ?? $existing->app_version,
+                        'ip_address' => $ip,
+                        'last_validated_at' => $now,
+                    ]);
+                    $activation = $existing->fresh();
+                } else {
+                    $activeCount = LicenseActivation::withoutGlobalScopes()
+                        ->where('license_id', $lockedLicense->id)
+                        ->where('is_active', true)
+                        ->count();
+
+                    if ($activeCount >= $lockedLicense->max_devices) {
+                        $this->logEvent($lockedLicense, 'validation_failed', $user->id, $cleanFingerprint, [
+                            'reason' => 'DEVICE_QUOTA_EXCEEDED',
+                            'used_devices' => $activeCount,
+                            'max_devices' => $lockedLicense->max_devices,
+                        ]);
+
+                        throw new HttpResponseException(response()->json([
+                            'code' => 'DEVICE_QUOTA_EXCEEDED',
+                            'message' => "Kuota perangkat lisensi Anda sudah penuh ({$activeCount}/{$lockedLicense->max_devices}). Silakan lepas perangkat lama di menu Lisensi & Backup dari perangkat yang sudah terdaftar, atau upgrade paket.",
+                            'used_devices' => $activeCount,
+                            'max_devices' => $lockedLicense->max_devices,
+                        ], 403));
+                    }
+
+                    if ($existing) {
+                        $existing->update([
+                            'device_name' => $cleanDeviceName ?? $existing->device_name,
+                            'platform' => $platform ?? $existing->platform ?? 'web-pwa',
+                            'app_version' => $appVersion ?? $existing->app_version ?? '1.0.0',
+                            'ip_address' => $ip,
+                            'is_active' => true,
+                            'activated_at' => $now,
+                            'last_validated_at' => $now,
+                            'deactivated_at' => null,
+                        ]);
+                        $activation = $existing->fresh();
+                    } else {
+                        $activation = LicenseActivation::withoutGlobalScopes()->create([
+                            'license_id' => $lockedLicense->id,
+                            'tenant_id' => $lockedLicense->tenant_id,
+                            'device_fingerprint' => $cleanFingerprint,
+                            'device_name' => $cleanDeviceName ?? 'Perangkat Owner',
+                            'platform' => $platform ?? 'web-pwa',
+                            'app_version' => $appVersion ?? '1.0.0',
+                            'ip_address' => $ip,
+                            'is_active' => true,
+                            'activated_at' => $now,
+                            'last_validated_at' => $now,
+                        ]);
+                    }
+
+                    $this->logEvent($lockedLicense, 'auto_bound_owner', $user->id, $cleanFingerprint, [
+                        'device_name' => $activation->device_name,
+                        'platform' => $activation->platform,
+                    ]);
+
+                    $this->audit->log('license.auto_bound_owner', $lockedLicense, null, [
+                        'license_key' => $lockedLicense->license_key,
+                        'device_fingerprint' => $cleanFingerprint,
+                        'device_name' => $activation->device_name,
+                    ]);
+                }
+
+                $lockedLicense->update(['last_validated_at' => $now]);
+
+                $payload = $this->buildTokenPayload($lockedLicense->fresh(['plan', 'tenant']), $cleanFingerprint);
+                $signedToken = $this->trySignPayload($payload);
+
+                return [
+                    'authorized' => true,
+                    'signed_token' => $signedToken,
+                    'payload' => $payload,
+                    'activation' => $activation,
+                ];
+            });
+        }
+
+        // 2. ROLE ADMIN / CASHIER: wajib memakai perangkat yang sudah diikat oleh Owner pada lisensi aktif
+        $activation = ($license && $license->status === 'active' && !$license->isExpired() && $cleanFingerprint !== null)
+            ? LicenseActivation::withoutGlobalScopes()
+                ->where('license_id', $license->id)
+                ->where('device_fingerprint', $cleanFingerprint)
+                ->where('is_active', true)
+                ->first()
+            : null;
+
+        if (!$activation) {
+            AuditLog::create([
+                'tenant_id' => $user->tenant_id,
+                'actor_id' => $user->id,
+                'action' => 'auth.device_not_authorized',
+                'auditable_type' => $user->getMorphClass(),
+                'auditable_id' => $user->id,
+                'new_values' => [
+                    'device_fingerprint' => $cleanFingerprint,
+                    'device_name' => $cleanDeviceName,
+                    'roles' => $user->roles->pluck('name')->values()->all(),
+                ],
+                'ip_address' => request()?->ip(),
+                'user_agent' => substr((string) request()?->userAgent(), 0, 500),
+            ]);
+
+            if ($license) {
+                $this->logEvent($license, 'validation_failed', $user->id, $cleanFingerprint, [
+                    'reason' => 'DEVICE_NOT_AUTHORIZED',
+                    'roles' => $user->roles->pluck('name')->values()->all(),
+                ]);
+            }
+
+            throw new HttpResponseException(response()->json([
+                'code' => 'DEVICE_NOT_AUTHORIZED',
+                'message' => 'Perangkat ini belum terdaftar sebagai terminal resmi toko. Minta Pemilik Toko (Owner) login terlebih dahulu di perangkat ini untuk mengaktifkannya.',
+            ], 403));
+        }
+
+        $now = now();
+        $activation->update([
+            'device_name' => $activation->device_name ?: $cleanDeviceName,
+            'ip_address' => request()?->ip(),
+            'last_validated_at' => $now,
+        ]);
+
+        $payload = $this->buildTokenPayload($license->fresh(['plan', 'tenant']), $cleanFingerprint);
+        $signedToken = $this->trySignPayload($payload);
+
+        return [
+            'authorized' => true,
+            'signed_token' => $signedToken,
+            'payload' => $payload,
+            'activation' => $activation->fresh(),
+        ];
+    }
+
+    /**
+     * Melepas perangkat terikat dari lisensi oleh Owner untuk membuka slot kuota.
+     *
+     * @return array{license: ?array<string, mixed>, activations: array<int, array<string, mixed>>}
+     */
+    public function unbindDeviceByOwner(
+        LicenseActivation $activation,
+        User $owner,
+        ?string $currentFingerprint = null
+    ): array {
+        return DB::transaction(function () use ($activation, $owner, $currentFingerprint) {
+            /** @var LicenseActivation $locked */
+            $locked = LicenseActivation::withoutGlobalScopes()
+                ->whereKey($activation->id)
+                ->where('tenant_id', $owner->tenant_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            /** @var License $license */
+            $license = License::withoutGlobalScopes()
+                ->with(['plan', 'tenant'])
+                ->whereKey($locked->license_id)
+                ->where('tenant_id', $owner->tenant_id)
+                ->firstOrFail();
+
+            if ($locked->is_active) {
+                $locked->update([
+                    'is_active' => false,
+                    'deactivated_at' => now(),
+                ]);
+
+                $this->logEvent($license, 'device_unbound_by_owner', $owner->id, $locked->device_fingerprint, [
+                    'activation_id' => $locked->id,
+                    'device_name' => $locked->device_name,
+                ]);
+
+                $this->audit->log('license.device_unbound', $license, ['is_active' => true], [
+                    'activation_id' => $locked->id,
+                    'device_fingerprint' => $locked->device_fingerprint,
+                    'device_name' => $locked->device_name,
+                ]);
+            }
+
+            $freshLicense = $license->fresh(['plan', 'tenant', 'activations']);
+
+            return [
+                'license' => $this->formatLicenseSummary($freshLicense),
+                'activations' => $this->listActiveActivations($freshLicense, $currentFingerprint),
+            ];
+        });
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    public function listActiveActivations(?License $license, ?string $currentFingerprint = null): array
+    {
+        if (!$license) {
+            return [];
+        }
+
+        $items = LicenseActivation::withoutGlobalScopes()
+            ->where('license_id', $license->id)
+            ->where('is_active', true)
+            ->orderByDesc('last_validated_at')
+            ->orderByDesc('activated_at')
+            ->get();
+
+        return $items->map(fn (LicenseActivation $a) => [
+            'id' => $a->id,
+            'device_fingerprint' => $a->device_fingerprint,
+            'device_name' => $a->device_name ?: ($a->platform ?: 'Perangkat Kasir'),
+            'platform' => $a->platform,
+            'app_version' => $a->app_version,
+            'ip_address' => $a->ip_address,
+            'activated_at' => $a->activated_at?->toIso8601String(),
+            'last_validated_at' => $a->last_validated_at?->toIso8601String(),
+            'is_current_device' => $currentFingerprint !== null && $a->device_fingerprint === $currentFingerprint,
+        ])->values()->all();
+    }
 
     public function generate(Tenant $tenant, Plan $plan, array $options, User $superAdmin): License
     {
@@ -316,7 +625,25 @@ class LicenseService
             ->first();
 
         if (!$activation) {
-            $this->logEvent($license, 'validation_failed', $actor->id, $fingerprint, ['reason' => 'DEVICE_NOT_BOUND']);
+            $isStaffOnly = !$actor->hasAnyRole(['owner', 'super_admin']);
+            $reasonCode = $isStaffOnly ? 'DEVICE_REVOKED' : 'DEVICE_NOT_BOUND';
+
+            $this->logEvent($license, 'validation_failed', $actor->id, $fingerprint, ['reason' => $reasonCode]);
+
+            if ($isStaffOnly) {
+                return [
+                    'valid' => false,
+                    'http_status' => 403,
+                    'code' => 'DEVICE_REVOKED',
+                    'reason' => 'device_revoked',
+                    'reason_code' => 'DEVICE_REVOKED',
+                    'status' => 'device_not_bound',
+                    'message' => 'Perangkat ini telah dilepas dari lisensi toko oleh Pemilik Toko. Silakan hubungi Owner untuk mengaktifkan ulang.',
+                    'allow_backup' => false,
+                    'license' => $this->formatLicenseSummary($license),
+                    'latest_version' => $latestVersion,
+                ];
+            }
 
             return [
                 'valid' => false,
@@ -580,6 +907,15 @@ class LicenseService
             'id', 'version', 'channel', 'min_supported_version',
             'is_force_update', 'release_notes', 'download_url', 'released_at',
         ]);
+    }
+
+    private function trySignPayload(array $payload): ?string
+    {
+        if (empty(config('a2pos.license.private_key'))) {
+            return null;
+        }
+
+        return $this->signer->signPayload($payload);
     }
 
     private function buildTokenPayload(License $license, string $deviceFingerprint): array
