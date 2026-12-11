@@ -32,6 +32,8 @@ import {
   UtensilsCrossed,
   Wrench,
   Percent,
+  LockKeyhole,
+  AlertTriangle,
 } from 'lucide-vue-next';
 import {
   usePosStore,
@@ -90,6 +92,27 @@ const paymentError = ref('');
 // Receipt modal
 const showReceiptModal = ref(false);
 const receiptTransaction = ref<TransactionRecord | null>(null);
+const showSwitchCashierConfirm = ref(false);
+const switchingCashier = ref(false);
+
+function requestSwitchCashier() {
+  if (pos.cart.length > 0) {
+    showSwitchCashierConfirm.value = true;
+    return;
+  }
+  void executeSwitchCashier();
+}
+
+async function executeSwitchCashier() {
+  switchingCashier.value = true;
+  try {
+    showSwitchCashierConfirm.value = false;
+    await auth.lockTerminal('/pos');
+    await router.push({ path: '/login', query: { mode: 'pin' } });
+  } finally {
+    switchingCashier.value = false;
+  }
+}
 
 // Quick customer form
 const quickCust = reactive({ name: '', phone: '', saving: false, error: '' });
@@ -637,14 +660,27 @@ onBeforeUnmount(() => {
             </RouterLink>
           </div>
 
-          <button
-            type="button"
-            @click="showHeldModal = true"
-            class="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"
-          >
-            <Clock class="w-3 h-3" />
-            <span>Hold ({{ pos.heldTransactions.length }})</span>
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              :disabled="switchingCashier"
+              @click="requestSwitchCashier"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold transition-colors cursor-pointer"
+              title="Kunci layar & ganti kasir cepat"
+            >
+              <LockKeyhole class="w-3 h-3" />
+              <span>Ganti Kasir</span>
+            </button>
+
+            <button
+              type="button"
+              @click="showHeldModal = true"
+              class="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"
+            >
+              <Clock class="w-3 h-3" />
+              <span>Hold ({{ pos.heldTransactions.length }})</span>
+            </button>
+          </div>
         </div>
 
         <!-- Horizontal Category Pills -->
@@ -1060,6 +1096,7 @@ onBeforeUnmount(() => {
                 @input="pos.updateItemDiscount(item.key, item.discount_type, Number(($event.target as HTMLInputElement).value))"
                 type="number"
                 min="0"
+                step="any"
                 :max="item.discount_type === 'percent' ? 100 : undefined"
                 placeholder="Nominal"
                 class="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs pos-num"
@@ -1094,6 +1131,7 @@ onBeforeUnmount(() => {
               v-model.number="pos.transactionDiscountValue"
               type="number"
               min="0"
+              step="any"
               :max="pos.transactionDiscountType === 'percent' ? 100 : undefined"
               placeholder="Nilai"
               class="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs pos-num"
@@ -1543,7 +1581,7 @@ onBeforeUnmount(() => {
                     v-model.number="line.amount"
                     type="number"
                     min="0"
-                    step="100"
+                    step="any"
                     class="field-input h-12 text-base font-bold pos-num"
                   />
                 </div>
@@ -1658,5 +1696,34 @@ onBeforeUnmount(() => {
 
     <!-- MODAL 6: CAMERA BARCODE / QR SCANNER -->
     <CameraScannerModal :show="showCameraModal" @close="showCameraModal = false" @scanned="handleScannedBarcode" />
+
+    <!-- MODAL 7: KONFIRMASI GANTI KASIR SAAT KERANJANG TERISI -->
+    <Teleport to="body">
+      <div
+        v-if="showSwitchCashierConfirm"
+        @click.self="showSwitchCashierConfirm = false"
+        class="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+      >
+        <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+              <AlertTriangle class="w-5 h-5" />
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Keranjang Masih Terisi</h3>
+              <p class="text-xs text-slate-600 mt-1 leading-relaxed">
+                Ada <strong class="text-slate-900 pos-num">{{ pos.cart.length }} item</strong> di keranjang yang belum dibayar. Simpan sebagai Hold dulu, atau tetap kunci layar untuk ganti kasir?
+              </p>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <AppButton variant="secondary" size="sm" @click="showSwitchCashierConfirm = false">Batal</AppButton>
+            <AppButton variant="primary" size="sm" :loading="switchingCashier" @click="executeSwitchCashier">
+              <LockKeyhole class="w-3.5 h-3.5" /> Tetap Ganti Kasir
+            </AppButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

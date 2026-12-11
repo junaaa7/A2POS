@@ -482,7 +482,7 @@ onMounted(async () => {
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nominal (Rp) *</label>
-            <input v-model.number="expenseForm.amount" type="number" min="1" step="100" required class="field-input font-bold pos-num" />
+            <input v-model.number="expenseForm.amount" type="number" min="1" step="1" required class="field-input font-bold pos-num" />
           </div>
         </div>
 

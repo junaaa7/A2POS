@@ -25,6 +25,13 @@ class User extends Authenticatable
 
     protected $hidden = ['password', 'pin_hash', 'remember_token'];
 
+    protected $appends = ['has_pin'];
+
+    public function getHasPinAttribute(): bool
+    {
+        return !empty($this->pin_hash);
+    }
+
     protected function casts(): array
     {
         return [

@@ -79,6 +79,8 @@ class UserController extends Controller
         $validated = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:120'],
             'phone' => ['nullable', 'string', 'max:30'],
+            'pin' => ['nullable', 'digits_between:4,6'],
+            'clear_pin' => ['sometimes', 'boolean'],
             'role' => ['sometimes', Rule::in(['owner', 'admin', 'cashier'])],
             'branch_id' => [
                 'sometimes',
@@ -89,14 +91,29 @@ class UserController extends Controller
 
         DB::transaction(function () use ($user, $validated) {
             $old = $user->only(['name', 'phone', 'branch_id', 'is_active']);
-            $user->update(collect($validated)->except('role')->toArray());
+            $updateData = collect($validated)->except(['role', 'pin', 'clear_pin'])->toArray();
+
+            if (!empty($validated['clear_pin'])) {
+                $updateData['pin_hash'] = null;
+            } elseif (isset($validated['pin']) && $validated['pin'] !== '') {
+                $updateData['pin_hash'] = Hash::make($validated['pin']);
+            }
+
+            $user->update($updateData);
 
             if (isset($validated['role'])) {
                 $role = Role::where('name', $validated['role'])->firstOrFail();
                 $user->roles()->sync([$role->id]);
             }
 
-            $this->audit->log('user.updated', $user, $old, $validated);
+            $auditNew = collect($validated)->except(['pin'])->toArray();
+            if (!empty($validated['clear_pin'])) {
+                $auditNew['pin_cleared'] = true;
+            } elseif (isset($validated['pin']) && $validated['pin'] !== '') {
+                $auditNew['pin_updated'] = true;
+            }
+
+            $this->audit->log('user.updated', $user, $old, $auditNew);
         });
 
         return response()->json(['data' => $user->fresh(['roles:id,name,label', 'branch:id,name'])]);

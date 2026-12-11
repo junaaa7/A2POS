@@ -131,12 +131,9 @@ class ReturnService
                 ];
             }
 
-            // Kaitkan ke shift aktif jika refund tunai
-            $cashSessionId = null;
-            if ($refundMethod === 'cash') {
-                $openSession = $this->cashSessionService->findOpenSession($actor, $lockedTx->branch_id);
-                $cashSessionId = $openSession?->id;
-            }
+            // Kaitkan ke shift aktif jika ada (tunai memengaruhi laci, non-tunai untuk rekonsiliasi Z-Report shift)
+            $openSession = $this->cashSessionService->findOpenSession($actor, $lockedTx->branch_id);
+            $cashSessionId = $openSession?->id;
 
             $returnNumber = $this->generateReturnNumber($lockedTx->tenant_id);
 

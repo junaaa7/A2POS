@@ -21,7 +21,7 @@ class LicenseManagementController extends Controller
         $perPage = min(100, max(1, $request->integer('per_page', 20)));
 
         $licenses = License::withoutGlobalScopes()
-            ->with(['tenant:id,code,name,owner_email,status', 'plan:id,code,name,price'])
+            ->with(['tenant:id,code,name,owner_email,status', 'plan:id,code,name,price,duration_days,max_devices,offline_grace_days'])
             ->withCount(['activations as active_devices_count' => fn ($q) => $q->withoutGlobalScopes()->where('is_active', true)])
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')->toString()))
             ->when($request->filled('type'), fn ($q) => $q->where('type', $request->string('type')->toString()))
@@ -96,14 +96,17 @@ class LicenseManagementController extends Controller
             'extend_days' => ['nullable', 'integer', 'min:1', 'max:3650'],
             'expires_at' => ['nullable', 'date'],
             'plan_id' => ['nullable', 'integer', 'exists:plans,id'],
+            'is_lifetime' => ['sometimes', 'boolean'],
             'amount_paid' => ['nullable', 'numeric', 'min:0'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
+        $isLifetimeFlag = (bool) ($validated['is_lifetime'] ?? false);
+
         $renewed = $this->service->renew(
             $license,
-            $validated['extend_days'] ?? null,
-            $validated['expires_at'] ?? null,
+            $isLifetimeFlag ? null : ($validated['extend_days'] ?? null),
+            $isLifetimeFlag ? null : ($validated['expires_at'] ?? null),
             $validated['plan_id'] ?? null,
             $request->user(),
             isset($validated['amount_paid']) ? (float) $validated['amount_paid'] : null,

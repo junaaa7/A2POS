@@ -71,8 +71,8 @@ describe('LicenseVerifier (Ed25519)', () => {
     const token = signTestPayload(makeBasePayload(), kp.secretKey);
     const [payloadPart, sigPart] = token.split('.');
 
-    // Ubah 1 karakter pada signature
-    const tamperedSig = `${sigPart!.slice(0, -1)}${sigPart!.endsWith('A') ? 'B' : 'A'}`;
+    // Ubah karakter pertama pada signature (menghindari trailing padding bit base64 pada karakter terakhir)
+    const tamperedSig = `${sigPart!.startsWith('A') ? 'B' : 'A'}${sigPart!.slice(1)}`;
     const resSig = verifySignedLicenseToken(
       `${payloadPart}.${tamperedSig}`,
       'fp-device-alpha-001',

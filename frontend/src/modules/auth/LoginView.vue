@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import {
   Lock,
   Mail,
@@ -12,32 +12,82 @@ import {
   Zap,
   TrendingUp,
   CheckCircle2,
+  KeyRound,
 } from 'lucide-vue-next';
-import { useAuthStore } from '../../stores/auth';
+import { useAuthStore, type UserSession } from '../../stores/auth';
+import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
+import PinNumpadPanel from '../../components/auth/PinNumpadPanel.vue';
 
 const auth = useAuthStore();
+const route = useRoute();
 const router = useRouter();
+const toast = useToast();
 
 const email = ref('');
 const password = ref('');
 const showPassword = ref(false);
 const errorMessage = ref('');
 
+const hasBinding = computed(() => Boolean(auth.terminalBinding?.tenantCode));
+
+const loginMode = ref<'pin' | 'password'>(
+  route.query.mode === 'pin' && hasBinding.value ? 'pin' : hasBinding.value ? 'pin' : 'password'
+);
+
+watch(
+  () => [route.query.mode, hasBinding.value] as const,
+  ([mode, bound]) => {
+    if (!bound) {
+      loginMode.value = 'password';
+    } else if (mode === 'pin') {
+      loginMode.value = 'pin';
+    }
+  }
+);
+
+function redirectAfterAuth(loggedUser: UserSession | null, fromPin = false) {
+  const returnPath = auth.consumeLockReturnPath();
+  if (loggedUser?.roles.includes('super_admin')) {
+    router.push('/super-admin');
+    return;
+  }
+  if (fromPin) {
+    const isCashierOnly = !auth.can('dashboard.view') && auth.can('pos.access');
+    if (isCashierOnly || (returnPath === '/pos' && auth.can('pos.access'))) {
+      router.push('/pos');
+      return;
+    }
+  }
+  if (auth.can('dashboard.view')) {
+    router.push('/');
+  } else {
+    router.push('/pos');
+  }
+}
+
 async function submit() {
   errorMessage.value = '';
   try {
     await auth.login(email.value, password.value);
-    if (auth.user?.roles.includes('super_admin')) {
-      router.push('/super-admin');
-    } else if (auth.can('dashboard.view')) {
-      router.push('/');
-    } else {
-      router.push('/pos');
-    }
+    redirectAfterAuth(auth.user, false);
   } catch (err: any) {
     errorMessage.value = err.response?.data?.message || 'Gagal masuk. Periksa kembali email dan kata sandi Anda.';
   }
+}
+
+function handlePinAuthenticated(loggedUser: UserSession) {
+  toast.success(`Selamat bekerja, ${loggedUser.name}!`);
+  redirectAfterAuth(loggedUser, true);
+}
+
+function handleUnbindTerminal() {
+  auth.unbindTerminal();
+  loginMode.value = 'password';
+  if (route.query.mode) {
+    router.replace({ path: '/login' });
+  }
+  toast.info('Ikatan terminal perangkat dilepas. Masuk dengan Email & Sandi untuk mengganti toko.');
 }
 </script>
 
@@ -75,11 +125,11 @@ async function submit() {
         <div class="grid grid-cols-2 gap-3 max-w-md">
           <div class="rounded-2xl bg-white/12 backdrop-blur-sm border border-white/15 p-4">
             <div class="flex items-center justify-between text-indigo-200 text-xs">
-              <span>Checkout Instan</span>
+              <span>Ganti Kasir Cepat</span>
               <Zap class="w-4 h-4 text-amber-300" />
             </div>
-            <p class="text-xl font-bold mt-2 pos-num">&lt; 3 Detik</p>
-            <p class="text-[11px] text-indigo-200 mt-0.5">Scan barcode & split payment</p>
+            <p class="text-xl font-bold mt-2 pos-num">2 Detik</p>
+            <p class="text-[11px] text-indigo-200 mt-0.5">Numpad PIN 6 digit & kunci layar</p>
           </div>
           <div class="rounded-2xl bg-white/12 backdrop-blur-sm border border-white/15 p-4">
             <div class="flex items-center justify-between text-indigo-200 text-xs">
@@ -126,71 +176,116 @@ async function submit() {
           </div>
         </div>
 
-        <div class="card-surface p-7 sm:p-8 space-y-6">
-          <div>
-            <h1 class="text-2xl font-bold text-slate-900 tracking-tight">Masuk ke A2POS</h1>
-            <p class="text-sm text-slate-500 mt-1">Masukkan email dan kata sandi akun toko Anda.</p>
-          </div>
-
+        <div class="card-surface p-6 sm:p-8 space-y-5">
+          <!-- Segmented Mode Switcher (hanya tampil jika terminal sudah terikat ke toko) -->
           <div
-            v-if="errorMessage"
-            class="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+            v-if="hasBinding"
+            class="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200/70"
           >
-            {{ errorMessage }}
+            <button
+              type="button"
+              @click="loginMode = 'pin'"
+              class="h-10 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              :class="
+                loginMode === 'pin'
+                  ? 'bg-white text-indigo-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+            >
+              <KeyRound class="w-3.5 h-3.5" />
+              <span>PIN Kasir</span>
+            </button>
+            <button
+              type="button"
+              @click="loginMode = 'password'"
+              class="h-10 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              :class="
+                loginMode === 'password'
+                  ? 'bg-white text-indigo-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+            >
+              <Mail class="w-3.5 h-3.5" />
+              <span>Email & Sandi</span>
+            </button>
           </div>
 
-          <form @submit.prevent="submit" class="space-y-4">
+          <!-- MODE 1: QUICK PIN NUMPAD -->
+          <PinNumpadPanel
+            v-if="hasBinding && loginMode === 'pin' && auth.terminalBinding"
+            :binding="auth.terminalBinding"
+            @authenticated="handlePinAuthenticated"
+            @unbind="handleUnbindTerminal"
+            @switch-password="loginMode = 'password'"
+          />
+
+          <!-- MODE 2: EMAIL & PASSWORD -->
+          <template v-else>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Alamat Email</label>
-              <div class="relative">
-                <Mail class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
-                <input
-                  v-model="email"
-                  type="email"
-                  required
-                  autocomplete="email"
-                  placeholder="owner@tokoanda.id"
-                  class="field-input h-11 pl-11 pr-4"
-                />
-              </div>
+              <h1 class="text-2xl font-bold text-slate-900 tracking-tight">Masuk ke A2POS</h1>
+              <p class="text-sm text-slate-500 mt-1">Masukkan email dan kata sandi akun toko Anda.</p>
             </div>
 
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Kata Sandi</label>
-              <div class="relative">
-                <Lock class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
-                <input
-                  v-model="password"
-                  :type="showPassword ? 'text' : 'password'"
-                  required
-                  autocomplete="current-password"
-                  placeholder="••••••••"
-                  class="field-input h-11 pl-11 pr-11"
-                />
-                <button
-                  type="button"
-                  @click="showPassword = !showPassword"
-                  class="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-1 rounded-lg text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
-                  :aria-label="showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'"
-                >
-                  <EyeOff v-if="showPassword" class="w-4 h-4" />
-                  <Eye v-else class="w-4 h-4" />
-                </button>
-              </div>
+            <div
+              v-if="errorMessage"
+              class="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+            >
+              {{ errorMessage }}
             </div>
 
-            <AppButton type="submit" variant="primary" size="lg" block :loading="auth.loading">
-              <span>{{ auth.loading ? 'Memproses...' : 'Masuk ke Kasir & Dashboard' }}</span>
-              <ArrowRight v-if="!auth.loading" class="w-4 h-4" />
-            </AppButton>
-          </form>
+            <form @submit.prevent="submit" class="space-y-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Alamat Email</label>
+                <div class="relative">
+                  <Mail class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+                  <input
+                    v-model="email"
+                    type="email"
+                    required
+                    autocomplete="email"
+                    placeholder="owner@tokoanda.id"
+                    class="field-input h-11 pl-11 pr-4"
+                  />
+                </div>
+              </div>
 
-          <div class="pt-4 border-t border-slate-100 text-center text-xs text-slate-500">
-            Belum memiliki akun toko A2POS?
-            <RouterLink to="/register" class="font-semibold text-indigo-600 hover:text-indigo-700 ml-1">
-              Daftar Gratis Sekarang
-            </RouterLink>
-          </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Kata Sandi</label>
+                <div class="relative">
+                  <Lock class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+                  <input
+                    v-model="password"
+                    :type="showPassword ? 'text' : 'password'"
+                    required
+                    autocomplete="current-password"
+                    placeholder="••••••••"
+                    class="field-input h-11 pl-11 pr-11"
+                  />
+                  <button
+                    type="button"
+                    @click="showPassword = !showPassword"
+                    class="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-1 rounded-lg text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                    :aria-label="showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'"
+                  >
+                    <EyeOff v-if="showPassword" class="w-4 h-4" />
+                    <Eye v-else class="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <AppButton type="submit" variant="primary" size="lg" block :loading="auth.loading">
+                <span>{{ auth.loading ? 'Memproses...' : 'Masuk ke Kasir & Dashboard' }}</span>
+                <ArrowRight v-if="!auth.loading" class="w-4 h-4" />
+              </AppButton>
+            </form>
+
+            <div class="pt-4 border-t border-slate-100 text-center text-xs text-slate-500">
+              Belum memiliki akun toko A2POS?
+              <RouterLink to="/register" class="font-semibold text-indigo-600 hover:text-indigo-700 ml-1">
+                Daftar Gratis Sekarang
+              </RouterLink>
+            </div>
+          </template>
         </div>
       </div>
     </main>

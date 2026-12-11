@@ -77,15 +77,21 @@ class DatabaseSeeder extends Seeder
                 'name' => 'Budi Santoso', 'password' => 'Owner#2026', 'pin_hash' => Hash::make('123456'),
             ]
         );
+        if (!$owner->pin_hash) {
+            $owner->update(['pin_hash' => Hash::make('123456')]);
+        }
         $owner->roles()->sync([Role::where('name', 'owner')->first()->id]);
 
         $cashier = User::firstOrCreate(
             ['email' => 'kasir@nusantaramart.id'],
             [
                 'tenant_id' => $tenant->id, 'store_id' => $store->id, 'branch_id' => $branch->id,
-                'name' => 'Siti Kasir', 'password' => 'Kasir#2026',
+                'name' => 'Siti Kasir', 'password' => 'Kasir#2026', 'pin_hash' => Hash::make('654321'),
             ]
         );
+        if (!$cashier->pin_hash) {
+            $cashier->update(['pin_hash' => Hash::make('654321')]);
+        }
         $cashier->roles()->sync([Role::where('name', 'cashier')->first()->id]);
 
         // 3. Lisensi Aktif Paket Business untuk Demo Tenant (agar lokal jalan mulus dengan A2POS_LICENSE_ENFORCE=true)

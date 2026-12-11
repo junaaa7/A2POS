@@ -1,11 +1,19 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { http } from '../services/api/http';
+import {
+  clearTerminalBinding,
+  getTerminalBinding,
+  saveTerminalBinding,
+  type TerminalBinding,
+} from '../services/auth/terminalBinding';
+import { useLicenseStore } from './license';
 
 export interface UserSession {
   id: number;
   name: string;
   email: string;
+  has_pin?: boolean;
   roles: string[];
   permissions: string[];
   tenant: { id: number; code: string; name: string; business_type: string; status: string } | null;
@@ -42,6 +50,7 @@ export interface UserSession {
 }
 
 const USER_CACHE_KEY = 'a2pos_user_cache';
+const LOCK_RETURN_PATH_KEY = 'a2pos_lock_return_path';
 
 function loadCachedUser(): UserSession | null {
   try {
@@ -56,6 +65,7 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<UserSession | null>(loadCachedUser());
   const token = ref<string | null>(localStorage.getItem('a2pos_token'));
   const loading = ref(false);
+  const terminalBinding = ref<TerminalBinding | null>(getTerminalBinding());
 
   const isAuthenticated = computed(() => Boolean(token.value && user.value));
   const can = (permission: string) => user.value?.permissions.includes(permission) ?? false;
@@ -76,6 +86,52 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(USER_CACHE_KEY);
   }
 
+  function applySession(newToken: string, newUser: UserSession, preferredBranchId?: number | null) {
+    token.value = newToken;
+    user.value = newUser;
+    localStorage.setItem('a2pos_token', newToken);
+    persistUserCache(newUser);
+    const branchId = preferredBranchId || newUser.branch?.id;
+    if (branchId) {
+      localStorage.setItem('a2pos_branch_id', String(branchId));
+    }
+  }
+
+  async function refreshTerminalRoster() {
+    if (!token.value || !user.value) return;
+    if (user.value.roles.includes('super_admin')) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    try {
+      const { data } = await http.get('/auth/branch-staff');
+      const term = data.terminal;
+      if (term?.tenant_code) {
+        terminalBinding.value = saveTerminalBinding({
+          tenantCode: term.tenant_code,
+          storeName: term.store_name || user.value.store?.name || 'A2POS Store',
+          branchId: term.branch_id ?? user.value.branch?.id ?? null,
+          branchName: term.branch_name || user.value.branch?.name || 'Cabang Utama',
+          updatedAt: new Date().toISOString(),
+          staff: data.data ?? [],
+        });
+      }
+    } catch {
+      // Abaikan jika offline atau gagal memuat daftar staf
+    }
+  }
+
+  function unbindTerminal() {
+    clearTerminalBinding();
+    terminalBinding.value = null;
+    sessionStorage.removeItem(LOCK_RETURN_PATH_KEY);
+  }
+
+  function consumeLockReturnPath(): string | null {
+    const path = sessionStorage.getItem(LOCK_RETURN_PATH_KEY);
+    sessionStorage.removeItem(LOCK_RETURN_PATH_KEY);
+    return path;
+  }
+
   async function login(email: string, password: string) {
     loading.value = true;
     try {
@@ -84,13 +140,36 @@ export const useAuthStore = defineStore('auth', () => {
         password,
         device_name: navigator.userAgent.slice(0, 100),
       });
-      token.value = data.token;
-      user.value = data.user;
-      localStorage.setItem('a2pos_token', data.token);
-      persistUserCache(data.user);
-      if (data.user.branch?.id) {
-        localStorage.setItem('a2pos_branch_id', String(data.user.branch.id));
-      }
+      applySession(data.token, data.user);
+      await refreshTerminalRoster();
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function loginWithPin(userId: number, pin: string): Promise<UserSession> {
+    const binding = getTerminalBinding();
+    if (!binding?.tenantCode) {
+      throw new Error('Perangkat belum terhubung ke toko. Silakan masuk dengan Email & Sandi terlebih dahulu.');
+    }
+
+    loading.value = true;
+    try {
+      const { data } = await http.post('/auth/pin-login', {
+        tenant_code: binding.tenantCode,
+        user_id: userId,
+        pin,
+        branch_id: binding.branchId,
+        device_name: navigator.userAgent.slice(0, 100),
+      });
+      applySession(data.token, data.user, binding.branchId);
+
+      // Muat ulang status lisensi & roster staf secara non-blocking
+      const licenseStore = useLicenseStore();
+      void licenseStore.hydrateAndVerify();
+      void refreshTerminalRoster();
+
+      return data.user as UserSession;
     } finally {
       loading.value = false;
     }
@@ -112,13 +191,8 @@ export const useAuthStore = defineStore('auth', () => {
         ...payload,
         device_name: navigator.userAgent.slice(0, 100),
       });
-      token.value = data.token;
-      user.value = data.user;
-      localStorage.setItem('a2pos_token', data.token);
-      persistUserCache(data.user);
-      if (data.user.branch?.id) {
-        localStorage.setItem('a2pos_branch_id', String(data.user.branch.id));
-      }
+      applySession(data.token, data.user);
+      await refreshTerminalRoster();
     } finally {
       loading.value = false;
     }
@@ -130,6 +204,7 @@ export const useAuthStore = defineStore('auth', () => {
       const { data } = await http.get('/auth/me');
       user.value = data.user;
       persistUserCache(data.user);
+      void refreshTerminalRoster();
     } catch (err: any) {
       // Saat offline / jaringan putus, pertahankan sesi lokal dari cache agar POS offline tetap bisa dipakai
       if (!err.response && user.value) {
@@ -151,5 +226,31 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, token, loading, isAuthenticated, can, clearSession, login, register, fetchMe, logout };
+  async function lockTerminal(currentPath?: string) {
+    if (currentPath) {
+      sessionStorage.setItem(LOCK_RETURN_PATH_KEY, currentPath);
+    }
+    // Segarkan daftar staf sebelum revoke token (tetap pertahankan a2pos_terminal_binding & IndexedDB outbox)
+    await refreshTerminalRoster();
+    await logout();
+  }
+
+  return {
+    user,
+    token,
+    loading,
+    terminalBinding,
+    isAuthenticated,
+    can,
+    clearSession,
+    refreshTerminalRoster,
+    unbindTerminal,
+    consumeLockReturnPath,
+    login,
+    loginWithPin,
+    register,
+    fetchMe,
+    logout,
+    lockTerminal,
+  };
 });

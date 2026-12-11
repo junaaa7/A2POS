@@ -35,6 +35,7 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('v1')->group(function () {
     // Public auth dengan rate limiting ketat
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+    Route::post('/auth/pin-login', [AuthController::class, 'pinLogin'])->middleware('throttle:10,1');
     Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
 
     Route::middleware(['auth:sanctum', 'tenant', 'licensed'])->group(function () {
@@ -42,6 +43,8 @@ Route::prefix('v1')->group(function () {
         Route::get('/auth/me', [AuthController::class, 'me']);
         Route::post('/auth/logout', [AuthController::class, 'logout']);
         Route::post('/auth/verify-pin', [AuthController::class, 'verifyPin'])->middleware('throttle:10,1');
+        Route::get('/auth/branch-staff', [AuthController::class, 'branchStaff']);
+        Route::post('/auth/change-pin', [AuthController::class, 'changePin'])->middleware('throttle:10,1');
 
         // App Version, Tenant License & Full Data Backup (selalu dapat diakses saat lisensi kedaluwarsa)
         Route::get('/app/version', [AppVersionController::class, 'latest']);
@@ -147,8 +150,9 @@ Route::prefix('v1')->group(function () {
             Route::get('/', [CashSessionController::class, 'index']);
             Route::get('/active', [CashSessionController::class, 'active']);
             Route::post('/open', [CashSessionController::class, 'open']);
-            Route::post('/{cashSession}/movements', [CashSessionController::class, 'addMovement']);
-            Route::post('/{cashSession}/close', [CashSessionController::class, 'close']);
+            Route::get('/{cashSession}', [CashSessionController::class, 'show'])->whereNumber('cashSession');
+            Route::post('/{cashSession}/movements', [CashSessionController::class, 'addMovement'])->whereNumber('cashSession');
+            Route::post('/{cashSession}/close', [CashSessionController::class, 'close'])->whereNumber('cashSession');
         });
 
         // Expense Management (Phase 4)

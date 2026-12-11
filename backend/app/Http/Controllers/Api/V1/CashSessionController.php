@@ -31,18 +31,19 @@ class CashSessionController extends Controller
             ->orderByDesc('id')
             ->paginate($perPage);
 
-        // Perbarui angka estimasi live untuk sesi yang masih terbuka
-        $sessions->getCollection()->transform(function (CashSession $session) {
-            if ($session->status === 'open') {
-                $summary = $this->service->computeSummary($session);
-                foreach ($summary as $key => $val) {
-                    $session->setAttribute($key, number_format($val, 2, '.', ''));
-                }
-            }
-            return $session;
-        });
+        // Lampirkan metrik non-tunai & omzet gabungan secara batch (tanpa N+1) + live summary untuk sesi terbuka
+        $this->service->attachListingMetrics($sessions->getCollection());
 
         return response()->json($sessions);
+    }
+
+    public function show(CashSession $cashSession): JsonResponse
+    {
+        $detail = $this->service->getDetail($cashSession);
+
+        return response()->json([
+            'data' => $detail,
+        ]);
     }
 
     public function active(Request $request): JsonResponse
@@ -51,6 +52,7 @@ class CashSessionController extends Controller
 
         return response()->json([
             'data' => $session,
+            'summary' => $session?->getAttribute('summary'),
         ]);
     }
 
@@ -96,6 +98,9 @@ class CashSessionController extends Controller
             $request->user()
         );
 
-        return response()->json(['data' => $closed]);
+        return response()->json([
+            'data' => $closed,
+            'summary' => $closed->getAttribute('summary'),
+        ]);
     }
 }

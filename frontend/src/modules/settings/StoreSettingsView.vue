@@ -15,6 +15,7 @@ import {
   Plus,
   Pencil,
   Layers,
+  KeyRound,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useAuthStore } from '../../stores/auth';
@@ -132,6 +133,7 @@ const userForm = reactive({
   phone: '',
   password: '',
   pin: '',
+  clear_pin: false,
   role: 'cashier' as 'owner' | 'admin' | 'cashier',
   branch_id: '' as string | number,
   is_active: true,
@@ -254,6 +256,7 @@ function openCreateUser() {
     phone: '',
     password: '',
     pin: '',
+    clear_pin: false,
     role: 'cashier',
     branch_id: branches.value[0]?.id ?? auth.user?.branch?.id ?? '',
     is_active: true,
@@ -270,6 +273,7 @@ function openEditUser(u: any) {
     phone: u.phone || '',
     password: '',
     pin: '',
+    clear_pin: false,
     role: (['owner', 'admin', 'cashier'].includes(roleName) ? roleName : 'cashier') as any,
     branch_id: u.branch_id ?? u.branch?.id ?? '',
     is_active: Boolean(u.is_active ?? true),
@@ -281,21 +285,27 @@ async function saveUser() {
   userSaving.value = true;
   try {
     if (editingUser.value) {
-      await http.put(`/users/${editingUser.value.id}`, {
+      const payload: Record<string, unknown> = {
         name: userForm.name,
         phone: userForm.phone || null,
         role: userForm.role,
         branch_id: Number(userForm.branch_id),
         is_active: userForm.is_active,
-      });
-      toast.success('Data karyawan diperbarui.');
+      };
+      if (userForm.clear_pin) {
+        payload.clear_pin = true;
+      } else if (userForm.pin.trim()) {
+        payload.pin = userForm.pin.trim();
+      }
+      await http.put(`/users/${editingUser.value.id}`, payload);
+      toast.success('Data karyawan & pengaturan PIN diperbarui.');
     } else {
       await http.post('/users', {
         name: userForm.name,
         email: userForm.email,
         phone: userForm.phone || null,
         password: userForm.password,
-        pin: userForm.pin || undefined,
+        pin: userForm.pin.trim() || undefined,
         role: userForm.role,
         branch_id: Number(userForm.branch_id),
       });
@@ -303,6 +313,7 @@ async function saveUser() {
     }
     showUserDrawer.value = false;
     await loadTeamData();
+    void auth.refreshTerminalRoster();
   } catch (err: any) {
     const errors = err.response?.data?.errors;
     const first = errors ? Object.values(errors).flat()[0] : null;
@@ -436,7 +447,7 @@ onMounted(async () => {
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-700 mb-1.5">Tarif (%)</label>
-                <input v-model.number="form.settings.tax.rate_percent" type="number" step="0.5" min="0" max="100" class="field-input pos-num" />
+                <input v-model.number="form.settings.tax.rate_percent" type="number" step="any" min="0" max="100" class="field-input pos-num" />
               </div>
               <div class="flex items-end">
                 <label class="flex items-center justify-between w-full h-[42px] px-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
@@ -727,6 +738,7 @@ onMounted(async () => {
                   <th class="px-4 py-3 font-semibold">Karyawan</th>
                   <th class="px-4 py-3 font-semibold">Role</th>
                   <th class="px-4 py-3 font-semibold">Cabang</th>
+                  <th class="px-4 py-3 font-semibold">PIN Kasir</th>
                   <th class="px-4 py-3 font-semibold">Status</th>
                   <th class="px-4 py-3 font-semibold text-right">Aksi</th>
                 </tr>
@@ -743,6 +755,21 @@ onMounted(async () => {
                     </span>
                   </td>
                   <td class="px-4 py-3 text-xs text-slate-600">{{ u.branch?.name || '—' }}</td>
+                  <td class="px-4 py-3 whitespace-nowrap">
+                    <span
+                      v-if="u.has_pin"
+                      class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-50 text-green-700 border border-green-200/80"
+                    >
+                      <KeyRound class="w-3 h-3" />
+                      {{ u.roles?.[0]?.name === 'owner' ? 'PIN Supervisor' : 'PIN Aktif' }}
+                    </span>
+                    <span
+                      v-else
+                      class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-500 border border-slate-200"
+                    >
+                      Belum Ada PIN
+                    </span>
+                  </td>
                   <td class="px-4 py-3">
                     <StatusBadge :status="u.is_active ? 'active' : 'inactive'" />
                   </td>
@@ -845,11 +872,55 @@ onMounted(async () => {
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Password *</label>
             <input v-model="userForm.password" type="password" minlength="8" required placeholder="Minimal 8 karakter" class="field-input" />
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1.5">PIN Supervisor (4–6 digit, Opsional)</label>
-            <input v-model="userForm.pin" type="password" inputmode="numeric" minlength="4" maxlength="6" placeholder="Untuk otorisasi void & retur" class="field-input pos-num" />
-          </div>
         </template>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">
+            {{ userForm.role === 'owner' ? 'PIN Supervisor' : 'PIN Kasir / Admin' }}
+            (4–6 digit angka{{ editingUser ? ' — isi untuk atur/reset' : ', Opsional' }})
+          </label>
+          <div class="relative">
+            <KeyRound class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+            <input
+              v-model="userForm.pin"
+              type="password"
+              inputmode="numeric"
+              pattern="[0-9]{4,6}"
+              minlength="4"
+              maxlength="6"
+              :disabled="userForm.clear_pin"
+              :placeholder="
+                editingUser
+                  ? 'Kosongkan jika tidak mengubah PIN'
+                  : userForm.role === 'owner'
+                    ? 'Contoh: 123456 (khusus otorisasi void & retur)'
+                    : 'Contoh: 654321 (login cepat kasir)'
+              "
+              class="field-input pl-11 pr-4 pos-num disabled:bg-slate-100 disabled:text-slate-400"
+            />
+          </div>
+          <p
+            class="text-[11px] mt-1 leading-snug"
+            :class="userForm.role === 'owner' ? 'text-amber-700 font-medium' : 'text-slate-500'"
+          >
+            {{
+              userForm.role === 'owner'
+                ? 'Hanya digunakan sebagai PIN Otorisasi Supervisor (Void & Retur), bukan untuk login PIN.'
+                : 'Digunakan untuk Quick PIN Login kasir.'
+            }}
+          </p>
+        </div>
+
+        <label
+          v-if="editingUser?.has_pin"
+          class="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50/70 cursor-pointer"
+        >
+          <span class="text-xs font-semibold text-amber-900">
+            {{ userForm.role === 'owner' ? 'Hapus PIN Supervisor akun ini' : 'Hapus PIN staf ini (nonaktifkan PIN Login)' }}
+          </span>
+          <input v-model="userForm.clear_pin" type="checkbox" class="w-4 h-4 accent-amber-600 rounded" />
+        </label>
+
         <label v-if="editingUser" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
           <span class="text-xs font-semibold text-slate-700">Akun Aktif</span>
           <input v-model="userForm.is_active" type="checkbox" class="w-4 h-4 accent-indigo-600 rounded" />

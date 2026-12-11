@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import {
   KeyRound,
   Plus,
@@ -12,6 +12,8 @@ import {
   X,
   Laptop,
   AlertTriangle,
+  Infinity as InfinityIcon,
+  CalendarClock,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useToast } from '../../composables/useToast';
@@ -22,12 +24,60 @@ import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 
 const toast = useToast();
 
+interface PlanItem {
+  id: number;
+  code: string;
+  name: string;
+  price: number | string;
+  duration_days: number | null;
+  max_devices: number;
+  offline_grace_days?: number;
+}
+
 const loading = ref(true);
 const licenses = ref<any[]>([]);
 const tenants = ref<any[]>([]);
-const plans = ref<any[]>([]);
+const plans = ref<PlanItem[]>([]);
 
 const filters = reactive({ search: '', status: '', type: '' });
+
+// Date & formatting helpers (local calendar day to avoid UTC off-by-one shifts)
+const startOfLocalDay = (date: Date): Date =>
+  new Date(date.getFullYear(), date.getMonth(), date.getDate());
+
+const toDateInputValue = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const parseDateInputValue = (ymd: string): Date | null => {
+  if (!ymd) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const parsed = new Date(y, m - 1, d);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const toUtcDayMs = (date: Date): number =>
+  Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+
+const addDaysToDate = (base: Date, days: number): Date => {
+  const result = startOfLocalDay(base);
+  result.setDate(result.getDate() + Math.max(1, Math.floor(days)));
+  return result;
+};
+
+const isPlanLifetime = (plan: Partial<PlanItem> | null | undefined): boolean =>
+  Boolean(plan && (plan.duration_days === null || plan.duration_days === undefined || plan.code === 'lifetime'));
+
+const formatIDR = (val: number | string | null | undefined): string =>
+  new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(Number(val ?? 0));
 
 // Generate modal
 const showGenModal = ref(false);
@@ -42,16 +92,130 @@ const genForm = reactive({
   error: '',
 });
 
+const selectedGenPlan = computed<PlanItem | null>(() => {
+  if (!genForm.plan_id) return null;
+  return plans.value.find((p) => Number(p.id) === Number(genForm.plan_id)) ?? null;
+});
+
+const isGenPlanLifetime = computed(() => isPlanLifetime(selectedGenPlan.value));
+
+function openGenModal() {
+  Object.assign(genForm, {
+    tenant_id: '',
+    plan_id: '',
+    max_devices: '',
+    expires_at: '',
+    auto_activate: false,
+    notes: '',
+    error: '',
+  });
+  showGenModal.value = true;
+}
+
+function onGenPlanChange() {
+  const plan = selectedGenPlan.value;
+  if (!plan) {
+    genForm.max_devices = '';
+    genForm.expires_at = '';
+    return;
+  }
+
+  genForm.max_devices = Number(plan.max_devices);
+
+  if (isPlanLifetime(plan)) {
+    genForm.expires_at = '';
+  } else {
+    const duration = Number(plan.duration_days || 30);
+    genForm.expires_at = toDateInputValue(addDaysToDate(new Date(), duration));
+  }
+}
+
 // Renew modal
 const renewTarget = ref<any>(null);
 const renewForm = reactive({
-  extend_days: 30,
+  extend_days: '' as string | number,
   expires_at: '',
   plan_id: '' as string | number,
   notes: '',
   saving: false,
   error: '',
 });
+
+const selectedRenewPlan = computed<PlanItem | null>(() => {
+  if (!renewForm.plan_id) return null;
+  const matched = plans.value.find((p) => Number(p.id) === Number(renewForm.plan_id));
+  if (matched) return matched;
+  if (renewTarget.value?.plan && Number(renewTarget.value.plan.id) === Number(renewForm.plan_id)) {
+    return renewTarget.value.plan as PlanItem;
+  }
+  return null;
+});
+
+const isRenewPlanLifetime = computed(() => isPlanLifetime(selectedRenewPlan.value));
+
+const renewBaseDateInfo = computed(() => {
+  const lic = renewTarget.value;
+  const now = new Date();
+  if (lic?.expires_at && lic.status !== 'expired') {
+    const exp = new Date(lic.expires_at);
+    if (!Number.isNaN(exp.getTime()) && exp.getTime() > now.getTime()) {
+      return {
+        date: exp,
+        isFuture: true,
+        label: `Dihitung mulai dari ${formatDate(exp.toISOString())}`,
+      };
+    }
+  }
+  return {
+    date: now,
+    isFuture: false,
+    label: 'Dihitung mulai dari hari ini',
+  };
+});
+
+function applyRenewPlanDefaults(planId: string | number) {
+  const plan =
+    plans.value.find((p) => Number(p.id) === Number(planId)) ??
+    (renewTarget.value?.plan && Number(renewTarget.value.plan.id) === Number(planId)
+      ? (renewTarget.value.plan as PlanItem)
+      : null);
+
+  if (!plan) return;
+
+  if (isPlanLifetime(plan)) {
+    renewForm.extend_days = '';
+    renewForm.expires_at = '';
+    return;
+  }
+
+  const days = Math.max(1, Number(plan.duration_days || 30));
+  renewForm.extend_days = days;
+  renewForm.expires_at = toDateInputValue(addDaysToDate(renewBaseDateInfo.value.date, days));
+}
+
+function onRenewDaysInput() {
+  if (isRenewPlanLifetime.value) return;
+  const days = Number(renewForm.extend_days);
+  if (!Number.isFinite(days) || days < 1) {
+    renewForm.expires_at = '';
+    return;
+  }
+  renewForm.expires_at = toDateInputValue(addDaysToDate(renewBaseDateInfo.value.date, days));
+}
+
+function onRenewDateInput() {
+  if (isRenewPlanLifetime.value) return;
+  const target = parseDateInputValue(renewForm.expires_at);
+  if (!target) {
+    renewForm.extend_days = '';
+    return;
+  }
+  const diffDays = Math.max(
+    1,
+    Math.ceil((toUtcDayMs(target) - toUtcDayMs(renewBaseDateInfo.value.date)) / 86400000),
+  );
+  renewForm.extend_days = diffDays;
+}
 
 // Status change modal (replaces prompt)
 const statusActionTarget = ref<{ lic: any; status: 'suspended' | 'revoked' } | null>(null);
@@ -125,7 +289,7 @@ async function submitGenerate() {
       tenant_id: Number(genForm.tenant_id),
       plan_id: Number(genForm.plan_id),
       max_devices: genForm.max_devices ? Number(genForm.max_devices) : undefined,
-      expires_at: genForm.expires_at || undefined,
+      expires_at: isGenPlanLifetime.value ? undefined : genForm.expires_at || undefined,
       auto_activate: genForm.auto_activate,
       notes: genForm.notes.trim() || null,
     });
@@ -143,7 +307,14 @@ async function submitGenerate() {
 
 function openRenewModal(lic: any) {
   renewTarget.value = lic;
-  Object.assign(renewForm, { extend_days: 30, expires_at: '', plan_id: lic.plan_id, notes: '', error: '' });
+  Object.assign(renewForm, {
+    extend_days: '',
+    expires_at: '',
+    plan_id: lic.plan_id,
+    notes: '',
+    error: '',
+  });
+  applyRenewPlanDefaults(lic.plan_id);
 }
 
 async function submitRenew() {
@@ -151,12 +322,22 @@ async function submitRenew() {
   renewForm.error = '';
   renewForm.saving = true;
   try {
-    await http.post(`/super-admin/licenses/${renewTarget.value.id}/renew`, {
-      extend_days: renewForm.expires_at ? undefined : Number(renewForm.extend_days) || 30,
-      expires_at: renewForm.expires_at || undefined,
-      plan_id: renewForm.plan_id ? Number(renewForm.plan_id) : undefined,
-      notes: renewForm.notes.trim() || null,
-    });
+    const payload = isRenewPlanLifetime.value
+      ? {
+          plan_id: Number(renewForm.plan_id),
+          is_lifetime: true,
+          extend_days: null,
+          expires_at: null,
+          notes: renewForm.notes.trim() || null,
+        }
+      : {
+          plan_id: renewForm.plan_id ? Number(renewForm.plan_id) : undefined,
+          extend_days: renewForm.extend_days ? Number(renewForm.extend_days) : null,
+          expires_at: renewForm.expires_at || null,
+          notes: renewForm.notes.trim() || null,
+        };
+
+    await http.post(`/super-admin/licenses/${renewTarget.value.id}/renew`, payload);
     toast.success(`Lisensi ${renewTarget.value.license_key} berhasil diperpanjang.`);
     renewTarget.value = null;
     await loadAll();
@@ -279,7 +460,7 @@ onMounted(loadAll);
       </template>
 
       <template #actions>
-        <AppButton variant="primary" size="md" @click="showGenModal = true">
+        <AppButton variant="primary" size="md" @click="openGenModal">
           <Plus class="w-4 h-4" /> Generate License Key
         </AppButton>
       </template>
@@ -488,21 +669,51 @@ onMounted(loadAll);
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1.5">Paket Lisensi *</label>
-              <select v-model="genForm.plan_id" required class="field-input">
+              <select v-model="genForm.plan_id" required @change="onGenPlanChange" class="field-input">
                 <option value="">-- Pilih Paket --</option>
                 <option v-for="p in plans" :key="p.id" :value="p.id">
                   {{ p.name }} ({{ p.duration_days ? `${p.duration_days} hari` : 'Lifetime' }} • {{ p.max_devices }} perangkat)
                 </option>
               </select>
             </div>
+
+            <!-- Ringkasan Paket Generate -->
+            <div v-if="selectedGenPlan" class="rounded-xl border border-slate-200/80 bg-slate-50/90 p-3 text-xs space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-slate-800">{{ selectedGenPlan.name }}</span>
+                <span class="font-bold text-indigo-600 pos-num">{{ formatIDR(selectedGenPlan.price) }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 pos-num">
+                <span>Durasi: <strong class="text-slate-700">{{ selectedGenPlan.duration_days ? `${selectedGenPlan.duration_days} hari` : 'Selamanya' }}</strong></span>
+                <span>Kuota: <strong class="text-slate-700">{{ selectedGenPlan.max_devices }} perangkat</strong></span>
+                <span>Offline Grace: <strong class="text-slate-700">{{ selectedGenPlan.offline_grace_days ?? 7 }} hari</strong></span>
+              </div>
+            </div>
+
+            <div
+              v-if="isGenPlanLifetime"
+              class="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50/90 border border-indigo-200/80 text-indigo-800 text-xs"
+            >
+              <InfinityIcon class="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+              <p class="leading-relaxed">
+                <strong>Lifetime — Tanpa Kedaluwarsa.</strong> Lisensi berlaku selamanya dengan kuota
+                <strong class="pos-num">{{ genForm.max_devices || selectedGenPlan?.max_devices }}</strong> perangkat.
+              </p>
+            </div>
+
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-700 mb-1.5">Maks Perangkat</label>
                 <input v-model.number="genForm.max_devices" type="number" min="1" placeholder="Default paket" class="field-input pos-num" />
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Kedaluwarsa</label>
-                <input v-model="genForm.expires_at" type="date" class="field-input" />
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Berlaku Sampai</label>
+                <input
+                  v-model="genForm.expires_at"
+                  type="date"
+                  :disabled="isGenPlanLifetime"
+                  class="field-input disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                />
               </div>
             </div>
             <div>
@@ -534,21 +745,69 @@ onMounted(loadAll);
           </div>
 
           <div class="p-5 space-y-3.5">
-            <div v-if="renewForm.error" class="p-3 rounded-xl bg-red-50 text-red-700 text-xs">{{ renewForm.error }}</div>
+            <div v-if="renewForm.error" class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">{{ renewForm.error }}</div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1.5">Paket</label>
-              <select v-model="renewForm.plan_id" class="field-input">
-                <option v-for="p in plans" :key="p.id" :value="p.id">{{ p.name }}</option>
+              <select v-model="renewForm.plan_id" @change="applyRenewPlanDefaults(renewForm.plan_id)" class="field-input">
+                <option v-for="p in plans" :key="p.id" :value="p.id">
+                  {{ p.name }} ({{ p.duration_days ? `${p.duration_days} hari` : 'Lifetime' }} • {{ p.max_devices }} perangkat)
+                </option>
               </select>
             </div>
+
+            <!-- Ringkasan Paket & Tanggal Dasar Perhitungan -->
+            <div v-if="selectedRenewPlan" class="rounded-xl border border-slate-200/80 bg-slate-50/90 p-3 text-xs space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-slate-800">{{ selectedRenewPlan.name }}</span>
+                <span class="font-bold text-indigo-600 pos-num">{{ formatIDR(selectedRenewPlan.price) }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 pos-num">
+                <span>Durasi default: <strong class="text-slate-700">{{ selectedRenewPlan.duration_days ? `${selectedRenewPlan.duration_days} hari` : 'Lifetime' }}</strong></span>
+                <span>Kuota baru: <strong class="text-slate-700">{{ selectedRenewPlan.max_devices }} perangkat</strong></span>
+                <span>Offline Grace: <strong class="text-slate-700">{{ selectedRenewPlan.offline_grace_days ?? 7 }} hari</strong></span>
+              </div>
+              <div v-if="!isRenewPlanLifetime" class="flex items-center gap-1.5 pt-1 text-[11px] text-slate-600 border-t border-slate-200/70">
+                <CalendarClock class="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                <span>{{ renewBaseDateInfo.label }}</span>
+              </div>
+            </div>
+
+            <!-- Callout khusus Paket Lifetime -->
+            <div
+              v-if="isRenewPlanLifetime"
+              class="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/90 border border-emerald-200 text-emerald-800 text-xs"
+            >
+              <InfinityIcon class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <p class="leading-relaxed">
+                <strong>Paket Lifetime</strong> — Masa aktif selamanya (tanpa tanggal kedaluwarsa), kuota
+                <strong class="pos-num">{{ selectedRenewPlan?.max_devices ?? 10 }}</strong> perangkat.
+              </p>
+            </div>
+
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-700 mb-1.5">Tambah Hari</label>
-                <input v-model.number="renewForm.extend_days" type="number" min="1" class="field-input pos-num" />
+                <input
+                  v-model="renewForm.extend_days"
+                  type="number"
+                  min="1"
+                  max="3650"
+                  :disabled="isRenewPlanLifetime"
+                  :placeholder="isRenewPlanLifetime ? 'Selamanya' : 'Jumlah hari'"
+                  @input="onRenewDaysInput"
+                  class="field-input pos-num disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                />
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Atau Sampai Tanggal</label>
-                <input v-model="renewForm.expires_at" type="date" class="field-input" />
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Sampai Tanggal</label>
+                <input
+                  v-model="renewForm.expires_at"
+                  type="date"
+                  :disabled="isRenewPlanLifetime"
+                  @input="onRenewDateInput"
+                  @change="onRenewDateInput"
+                  class="field-input pos-num disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                />
               </div>
             </div>
             <div>

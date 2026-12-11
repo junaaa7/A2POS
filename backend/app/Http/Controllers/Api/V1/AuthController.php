@@ -3,12 +3,17 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Audit\AuditService;
+use App\Domain\Auth\PinAuthService;
 use App\Domain\License\LicenseService;
 use App\Domain\Tenant\RegisterTenantService;
 use App\Domain\Tenant\StoreSettingService;
+use App\Domain\Tenant\TenantContext;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Auth\ChangePinRequest;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Http\Requests\Auth\PinLoginRequest;
 use App\Http\Requests\Auth\RegisterTenantRequest;
+use App\Models\Branch;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -20,7 +25,9 @@ class AuthController extends Controller
         private readonly AuditService $audit,
         private readonly StoreSettingService $settings,
         private readonly LicenseService $licenseService,
-        private readonly RegisterTenantService $registerService
+        private readonly RegisterTenantService $registerService,
+        private readonly PinAuthService $pinAuth,
+        private readonly TenantContext $tenantContext
     ) {}
 
     public function register(RegisterTenantRequest $request): JsonResponse
@@ -79,7 +86,64 @@ class AuthController extends Controller
             return response()->json(['verified' => false, 'message' => 'PIN tidak valid.'], 422);
         }
 
-        return response()->json(['verified' => true]);
+        return response()->json([
+            'verified' => true,
+        ]);
+    }
+
+    public function branchStaff(Request $request): JsonResponse
+    {
+        $actor = $request->user()->loadMissing(['tenant', 'store', 'branch']);
+        $branchId = $this->tenantContext->branchId() ?? $actor->branch_id;
+        $branch = $branchId
+            ? Branch::withoutGlobalScopes()->where('tenant_id', $actor->tenant_id)->find($branchId)
+            : $actor->branch;
+
+        return response()->json([
+            'data' => $this->pinAuth->branchStaffRoster($actor, $branch?->id ?? $actor->branch_id),
+            'terminal' => [
+                'tenant_code' => $actor->tenant?->code,
+                'store_name' => $actor->store?->name ?? $actor->tenant?->name,
+                'branch_id' => $branch?->id ?? $actor->branch_id,
+                'branch_name' => $branch?->name ?? $actor->branch?->name,
+            ],
+        ]);
+    }
+
+    public function pinLogin(PinLoginRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+
+        $result = $this->pinAuth->authenticateByPin(
+            tenantCode: $validated['tenant_code'],
+            userId: (int) $validated['user_id'],
+            pin: $validated['pin'],
+            branchId: isset($validated['branch_id']) ? (int) $validated['branch_id'] : null,
+            deviceName: $validated['device_name'] ?? null,
+            ipAddress: $request->ip()
+        );
+
+        return response()->json([
+            'token' => $result['token'],
+            'user' => $this->formatUserPayload($result['user']),
+        ]);
+    }
+
+    public function changePin(ChangePinRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+
+        $this->pinAuth->updateOwnPin(
+            actor: $request->user(),
+            newPin: $validated['new_pin'],
+            currentPassword: $validated['current_password'] ?? null,
+            currentPin: $validated['current_pin'] ?? null
+        );
+
+        return response()->json([
+            'message' => 'PIN berhasil diperbarui.',
+            'has_pin' => true,
+        ]);
     }
 
     public function logout(Request $request): JsonResponse
@@ -102,6 +166,7 @@ class AuthController extends Controller
             'name' => $user->name,
             'email' => $user->email,
             'phone' => $user->phone,
+            'has_pin' => !empty($user->pin_hash),
             'roles' => $user->roles->pluck('name')->values(),
             'permissions' => $user->effectivePermissions(),
             'tenant' => $user->tenant?->only(['id', 'uuid', 'code', 'name', 'business_type', 'status']),

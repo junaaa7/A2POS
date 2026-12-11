@@ -455,4 +455,81 @@ class Phase6LicenseAndSuperAdminTest extends TestCase
         $this->assertStringNotContainsString('BETA-SECRET-999', $productsCsv);
         $this->assertStringContainsString('T-P6-A', $profileJson);
     }
+
+    public function test_renew_upgrade_from_trial_to_enterprise_and_lifetime_syncs_quota_and_expiry(): void
+    {
+        $trialPlan = Plan::where('code', 'trial')->firstOrFail();
+        $enterprisePlan = Plan::where('code', 'enterprise')->firstOrFail();
+        $lifetimePlan = Plan::where('code', 'lifetime')->firstOrFail();
+
+        // 1. Terbitkan lisensi Trial 14 hari aktif untuk Tenant A
+        $genRes = $this->actingAs($this->superAdmin, 'sanctum')
+            ->postJson('/api/v1/super-admin/licenses', [
+                'tenant_id' => $this->tenantA->id,
+                'plan_id' => $trialPlan->id,
+                'auto_activate' => true,
+            ])
+            ->assertCreated();
+
+        $licenseId = $genRes->json('data.id');
+        $initialExpiry = \Illuminate\Support\Carbon::parse($genRes->json('data.expires_at'));
+
+        // 2. Perpanjang & upgrade dari Trial -> Enterprise (365 hari, max_devices = 20)
+        $entRes = $this->actingAs($this->superAdmin, 'sanctum')
+            ->postJson("/api/v1/super-admin/licenses/{$licenseId}/renew", [
+                'plan_id' => $enterprisePlan->id,
+                'notes' => 'Upgrade tahunan Enterprise',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.plan_id', $enterprisePlan->id)
+            ->assertJsonPath('data.type', 'enterprise')
+            ->assertJsonPath('data.max_devices', 20)
+            ->assertJsonPath('data.offline_grace_days', $enterprisePlan->offline_grace_days)
+            ->assertJsonPath('data.status', 'active');
+
+        $enterpriseExpiry = \Illuminate\Support\Carbon::parse($entRes->json('data.expires_at'));
+        $expectedEnterpriseExpiry = $initialExpiry->copy()->addDays(365);
+        $this->assertLessThanOrEqual(
+            60,
+            abs($enterpriseExpiry->diffInSeconds($expectedEnterpriseExpiry)),
+            'Masa aktif upgrade Enterprise harus bertambah tepat 365 hari dari tanggal kedaluwarsa aktif sebelumnya.'
+        );
+
+        $this->assertDatabaseHas('subscriptions', [
+            'tenant_id' => $this->tenantA->id,
+            'plan_id' => $enterprisePlan->id,
+            'amount_paid' => $enterprisePlan->price,
+        ]);
+
+        $this->assertDatabaseHas('license_logs', [
+            'license_id' => $licenseId,
+            'event' => 'renewed',
+        ]);
+
+        // 3. Upgrade ke paket Lifetime -> type = lifetime, max_devices = 10, expires_at = null
+        $this->actingAs($this->superAdmin, 'sanctum')
+            ->postJson("/api/v1/super-admin/licenses/{$licenseId}/renew", [
+                'plan_id' => $lifetimePlan->id,
+                'is_lifetime' => true,
+                'extend_days' => null,
+                'expires_at' => null,
+                'notes' => 'Upgrade ke Lifetime',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.plan_id', $lifetimePlan->id)
+            ->assertJsonPath('data.type', 'lifetime')
+            ->assertJsonPath('data.max_devices', 10)
+            ->assertJsonPath('data.offline_grace_days', $lifetimePlan->offline_grace_days)
+            ->assertJsonPath('data.expires_at', null)
+            ->assertJsonPath('data.status', 'active');
+
+        $this->assertDatabaseHas('licenses', [
+            'id' => $licenseId,
+            'plan_id' => $lifetimePlan->id,
+            'type' => 'lifetime',
+            'max_devices' => 10,
+            'expires_at' => null,
+            'status' => 'active',
+        ]);
+    }
 }

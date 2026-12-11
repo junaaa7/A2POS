@@ -370,17 +370,22 @@ class LicenseService
             $old = $locked->only(['plan_id', 'status', 'expires_at', 'type', 'max_devices']);
 
             $plan = $planId ? Plan::findOrFail($planId) : $locked->plan;
-            $isLifetime = $plan->code === 'lifetime';
+            $isLifetime = $plan->code === 'lifetime' || $plan->duration_days === null;
 
-            $newExpiresAt = null;
-            if ($isLifetime) {
+            $base = ($locked->expires_at && $locked->expires_at->isFuture())
+                ? $locked->expires_at->copy()
+                : now();
+
+            if ($isLifetime && empty($expiresAt)) {
                 $newExpiresAt = null;
             } elseif (!empty($expiresAt)) {
                 $newExpiresAt = Carbon::parse($expiresAt)->endOfDay();
+            } elseif ($extendDays !== null) {
+                $newExpiresAt = $base->addDays(max(1, $extendDays));
+            } elseif ($plan->duration_days !== null) {
+                $newExpiresAt = $base->addDays(max(1, (int) $plan->duration_days));
             } else {
-                $days = $extendDays ?? $plan->duration_days ?? 30;
-                $base = ($locked->expires_at && $locked->expires_at->isFuture()) ? $locked->expires_at->copy() : now();
-                $newExpiresAt = $base->addDays(max(1, $days));
+                $newExpiresAt = $base->addDays(30);
             }
 
             $subscription = Subscription::withoutGlobalScopes()->create([
@@ -395,7 +400,7 @@ class LicenseService
 
             $licenseType = in_array($plan->code, ['trial', 'personal', 'business', 'enterprise', 'lifetime'], true)
                 ? $plan->code
-                : $locked->type;
+                : ($isLifetime ? 'lifetime' : $locked->type);
 
             $locked->update([
                 'plan_id' => $plan->id,
@@ -413,12 +418,18 @@ class LicenseService
             }
 
             $this->logEvent($locked, 'renewed', $superAdmin->id, null, [
+                'old_plan_id' => $old['plan_id'],
+                'new_plan_id' => $plan->id,
                 'old_expires_at' => $old['expires_at'],
                 'new_expires_at' => $newExpiresAt?->toIso8601String(),
                 'plan_code' => $plan->code,
+                'max_devices' => $locked->max_devices,
             ]);
 
             $this->audit->log('license.renewed', $locked, $old, [
+                'plan_id' => $plan->id,
+                'type' => $licenseType,
+                'max_devices' => $locked->max_devices,
                 'expires_at' => $newExpiresAt?->toIso8601String(),
                 'status' => 'active',
             ]);

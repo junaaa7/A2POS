@@ -525,7 +525,7 @@ onMounted(loadAll);
             </div>
             <div class="col-span-4 sm:col-span-2">
               <label class="block text-[11px] font-medium text-slate-500 mb-1">Qty</label>
-              <input v-model.number="item.quantity" type="number" min="1" step="0.01" required class="field-input bg-white text-xs pos-num" />
+              <input v-model.number="item.quantity" type="number" min="1" step="any" required class="field-input bg-white text-xs pos-num" />
             </div>
             <div class="col-span-6 sm:col-span-4">
               <label class="block text-[11px] font-medium text-slate-500 mb-1">Harga Beli / Unit</label>

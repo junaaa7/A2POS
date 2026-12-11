@@ -29,10 +29,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ChevronRight,
+  LockKeyhole,
+  AlertTriangle,
 } from 'lucide-vue-next';
 import { useAuthStore } from '../../stores/auth';
 import { useSyncStore } from '../../stores/sync';
 import { useLicenseStore } from '../../stores/license';
+import { usePosStore } from '../../stores/pos';
+import AppButton from '../ui/AppButton.vue';
 import PwaSyncStatusBar from './PwaSyncStatusBar.vue';
 import LicenseBanner from './LicenseBanner.vue';
 
@@ -54,12 +58,15 @@ interface NavGroup {
 const auth = useAuthStore();
 const sync = useSyncStore();
 const license = useLicenseStore();
+const pos = usePosStore();
 const route = useRoute();
 const router = useRouter();
 
 const mobileDrawerOpen = ref(false);
 const tabletExpandedOpen = ref(false);
 const desktopCollapsed = ref(false);
+const lockingTerminal = ref(false);
+const showLockCartConfirm = ref(false);
 
 const isSuperAdmin = computed(() => auth.user?.roles?.includes('super_admin') ?? false);
 const isCashierOnly = computed(
@@ -189,6 +196,27 @@ async function handleLogout() {
   tabletExpandedOpen.value = false;
   await auth.logout();
   router.push('/login');
+}
+
+function requestLockTerminal() {
+  mobileDrawerOpen.value = false;
+  tabletExpandedOpen.value = false;
+  if (pos.cart.length > 0) {
+    showLockCartConfirm.value = true;
+    return;
+  }
+  void executeLockTerminal();
+}
+
+async function executeLockTerminal() {
+  lockingTerminal.value = true;
+  try {
+    showLockCartConfirm.value = false;
+    await auth.lockTerminal(route.path);
+    await router.push({ path: '/login', query: { mode: 'pin' } });
+  } finally {
+    lockingTerminal.value = false;
+  }
 }
 </script>
 
@@ -353,6 +381,19 @@ async function handleLogout() {
         <div class="flex items-center gap-2.5 shrink-0">
           <PwaSyncStatusBar v-if="!isSuperAdmin" />
 
+          <!-- Quick Switch Cashier / Lock Screen Button -->
+          <button
+            v-if="!isSuperAdmin"
+            type="button"
+            :disabled="lockingTerminal"
+            @click="requestLockTerminal"
+            class="h-9 px-3 rounded-xl border border-indigo-200/90 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+            title="Kunci layar & ganti kasir cepat via PIN"
+          >
+            <LockKeyhole class="w-3.5 h-3.5 shrink-0" />
+            <span class="hidden sm:inline">Ganti Kasir</span>
+          </button>
+
           <!-- Profile Chip -->
           <div class="hidden sm:flex items-center gap-2.5 pl-2.5 border-l border-slate-200">
             <div class="w-8 h-8 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs flex items-center justify-center border border-indigo-100">
@@ -477,16 +518,58 @@ async function handleLogout() {
             </div>
           </div>
 
-          <button
-            type="button"
-            @click="handleLogout"
-            class="w-full h-12 px-4 rounded-xl border border-red-200 bg-red-50 text-red-600 text-sm font-semibold flex items-center justify-center gap-2 active:scale-[0.98]"
-          >
-            <LogOut class="w-4 h-4" />
-            <span>Keluar Akun</span>
-          </button>
+          <div class="space-y-2">
+            <button
+              v-if="!isSuperAdmin"
+              type="button"
+              :disabled="lockingTerminal"
+              @click="requestLockTerminal"
+              class="w-full h-12 px-4 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-sm font-semibold flex items-center justify-center gap-2 active:scale-[0.98]"
+            >
+              <LockKeyhole class="w-4 h-4" />
+              <span>Ganti Kasir (Kunci Layar)</span>
+            </button>
+
+            <button
+              type="button"
+              @click="handleLogout"
+              class="w-full h-12 px-4 rounded-xl border border-red-200 bg-red-50 text-red-600 text-sm font-semibold flex items-center justify-center gap-2 active:scale-[0.98]"
+            >
+              <LogOut class="w-4 h-4" />
+              <span>Keluar Akun</span>
+            </button>
+          </div>
         </div>
       </div>
     </Transition>
+
+    <!-- Konfirmasi Ganti Kasir Saat Keranjang POS Masih Terisi -->
+    <Teleport to="body">
+      <div
+        v-if="showLockCartConfirm"
+        @click.self="showLockCartConfirm = false"
+        class="fixed inset-0 z-[60] bg-slate-900/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+      >
+        <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+              <AlertTriangle class="w-5 h-5" />
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Keranjang Belum Dibayar</h3>
+              <p class="text-xs text-slate-600 mt-1 leading-relaxed">
+                Masih ada <strong class="text-slate-900 pos-num">{{ pos.cart.length }} item</strong> di keranjang POS yang belum diselesaikan atau di-Hold. Tetap kunci layar untuk ganti kasir?
+              </p>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <AppButton variant="secondary" size="sm" @click="showLockCartConfirm = false">Batal</AppButton>
+            <AppButton variant="primary" size="sm" :loading="lockingTerminal" @click="executeLockTerminal">
+              <LockKeyhole class="w-3.5 h-3.5" /> Tetap Ganti Kasir
+            </AppButton>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

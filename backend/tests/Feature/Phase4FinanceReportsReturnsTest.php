@@ -510,7 +510,8 @@ class Phase4FinanceReportsReturnsTest extends TestCase
         ]);
         $ownerB->roles()->sync([Role::where('name', 'owner')->first()->id]);
 
-        // Tenant B tidak boleh mengakses / menutup shift, menghapus expense, atau meretur transaksi Tenant A -> 404
+        // Tenant B tidak boleh mengakses / melihat detail / menutup shift, menghapus expense, atau meretur transaksi Tenant A -> 404
+        $this->actingAs($ownerB, 'sanctum')->getJson("/api/v1/cash-sessions/{$sessionAId}")->assertNotFound();
         $this->actingAs($ownerB, 'sanctum')->postJson("/api/v1/cash-sessions/{$sessionAId}/close", ['actual_cash' => 100000])->assertNotFound();
         $this->actingAs($ownerB, 'sanctum')->deleteJson("/api/v1/expenses/{$expenseAId}")->assertNotFound();
         $this->actingAs($ownerB, 'sanctum')->postJson("/api/v1/transactions/{$txAId}/returns", [
@@ -527,5 +528,165 @@ class Phase4FinanceReportsReturnsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('summary.net_sales', 0)
             ->assertJsonPath('summary.transaction_count', 0);
+    }
+
+    public function test_cash_session_non_cash_breakdown_split_payment_and_z_report_detail(): void
+    {
+        $transferMethod = PaymentMethod::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'store_id' => $this->store->id,
+            'code' => 'bank_transfer',
+            'name' => 'Transfer Bank',
+            'type' => 'transfer',
+            'sort_order' => 3,
+        ]);
+        $cardMethod = PaymentMethod::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'store_id' => $this->store->id,
+            'code' => 'card',
+            'name' => 'Kartu Debit/Kredit',
+            'type' => 'card',
+            'sort_order' => 4,
+        ]);
+
+        // Produk khusus Rp 84.000 untuk transaksi QRIS presisi
+        $productC = Product::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'category_id' => $this->productA->category_id,
+            'base_unit_id' => $this->productA->base_unit_id,
+            'type' => 'standard',
+            'sku' => 'PRD-C',
+            'name' => 'Produk C',
+            'cost_price' => 50000,
+            'sell_price' => 84000,
+            'track_stock' => true,
+            'min_stock' => 2,
+        ]);
+        Stock::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'branch_id' => $this->branch->id,
+            'product_id' => $productC->id,
+            'product_variant_id' => null,
+            'quantity' => 10,
+        ]);
+
+        // Buka shift modal Rp 100.000
+        $sessionId = $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', [
+                'opening_cash' => 100000,
+                'notes' => 'Shift Z-Report Non-Tunai',
+            ])
+            ->assertCreated()
+            ->json('data.id');
+
+        // 1. Transaksi 1: Tunai Rp 50.000 (5x Produk A @10k), dibayar Rp 100.000 -> kembalian Rp 50.000, neto tunai Rp 50.000
+        $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/transactions', [
+                'items' => [['product_id' => $this->productA->id, 'quantity' => 5]],
+                'payments' => [['payment_method_id' => $this->cashMethod->id, 'amount' => 100000]],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.grand_total', '50000.00')
+            ->assertJsonPath('data.change_amount', '50000.00');
+
+        // 2. Transaksi 2: QRIS Rp 84.000 (1x Produk C @84k)
+        $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/transactions', [
+                'items' => [['product_id' => $productC->id, 'quantity' => 1]],
+                'payments' => [['payment_method_id' => $this->qrisMethod->id, 'amount' => 84000]],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.grand_total', '84000.00');
+
+        // 3. Transaksi 3: Split Payment Transfer Bank Rp 40.000 + Kartu Debit Rp 60.000 = Rp 100.000 (10x Produk A @10k)
+        $tx3 = $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/transactions', [
+                'items' => [['product_id' => $this->productA->id, 'quantity' => 10]],
+                'payments' => [
+                    ['payment_method_id' => $transferMethod->id, 'amount' => 40000],
+                    ['payment_method_id' => $cardMethod->id, 'amount' => 60000],
+                ],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.grand_total', '100000.00');
+
+        $tx3Id = $tx3->json('data.id');
+        $tx3ItemId = $tx3->json('data.items.0.id');
+
+        // 4. Retur Transfer Rp 10.000 (1x Produk A, refund_method = 'transfer')
+        $this->actingAs($this->owner, 'sanctum')
+            ->postJson("/api/v1/transactions/{$tx3Id}/returns", [
+                'refund_method' => 'transfer',
+                'reason' => 'Retur via transfer bank',
+                'items' => [
+                    ['transaction_item_id' => $tx3ItemId, 'quantity' => 1, 'restock' => true, 'condition' => 'good'],
+                ],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.total_refund', '10000.00')
+            ->assertJsonPath('data.cash_session_id', $sessionId);
+
+        // Verifikasi GET /api/v1/cash-sessions/active
+        $activeRes = $this->actingAs($this->owner, 'sanctum')
+            ->getJson('/api/v1/cash-sessions/active')
+            ->assertOk()
+            ->assertJsonPath('data.expected_cash', '150000.00')
+            ->assertJsonPath('data.cash_sales_total', '50000.00')
+            ->assertJsonPath('data.cash_refund_total', '0.00')
+            ->assertJsonPath('summary.expected_cash', 150000)
+            ->assertJsonPath('summary.non_cash_sales_total', 184000)
+            ->assertJsonPath('summary.non_cash_breakdown.qris_total', 84000)
+            ->assertJsonPath('summary.non_cash_breakdown.transfer_total', 40000)
+            ->assertJsonPath('summary.non_cash_breakdown.card_total', 60000)
+            ->assertJsonPath('summary.non_cash_breakdown.other_non_cash_total', 0)
+            ->assertJsonPath('summary.non_cash_refund_total', 10000)
+            ->assertJsonPath('summary.total_sales_gross', 234000)
+            ->assertJsonPath('summary.total_sales_net', 224000)
+            ->assertJsonPath('summary.transaction_count', 3);
+
+        $breakdown = collect($activeRes->json('summary.payment_breakdown'))->keyBy('method_code');
+        $this->assertEquals(100000, $breakdown['cash']['gross_amount']);
+        $this->assertEquals(50000, $breakdown['cash']['change_amount']);
+        $this->assertEquals(50000, $breakdown['cash']['net_amount']);
+        $this->assertEquals(1, $breakdown['cash']['transaction_count']);
+        $this->assertEquals(84000, $breakdown['qris_dynamic']['net_amount']);
+        $this->assertEquals(40000, $breakdown['bank_transfer']['net_amount']);
+        $this->assertEquals(60000, $breakdown['card']['net_amount']);
+
+        // Verifikasi GET /api/v1/cash-sessions/{id} (Detail / Z-Report)
+        $this->actingAs($this->owner, 'sanctum')
+            ->getJson("/api/v1/cash-sessions/{$sessionId}")
+            ->assertOk()
+            ->assertJsonPath('data.session.id', $sessionId)
+            ->assertJsonPath('data.summary.expected_cash', 150000)
+            ->assertJsonPath('data.summary.non_cash_sales_total', 184000)
+            ->assertJsonPath('data.summary.non_cash_breakdown.qris_total', 84000)
+            ->assertJsonPath('data.summary.non_cash_breakdown.transfer_total', 40000)
+            ->assertJsonPath('data.summary.non_cash_breakdown.card_total', 60000)
+            ->assertJsonPath('data.summary.non_cash_refund_total', 10000)
+            ->assertJsonPath('data.summary.total_sales_gross', 234000)
+            ->assertJsonPath('data.summary.total_sales_net', 224000)
+            ->assertJsonPath('data.summary.transaction_count', 3)
+            ->assertJsonCount(4, 'data.summary.payment_breakdown');
+
+        // Verifikasi listing GET /api/v1/cash-sessions memuat non_cash_sales_total & total_sales_net
+        $this->actingAs($this->owner, 'sanctum')
+            ->getJson('/api/v1/cash-sessions')
+            ->assertOk()
+            ->assertJsonPath('data.0.non_cash_sales_total', 184000)
+            ->assertJsonPath('data.0.total_sales_net', 224000);
+
+        // Tutup shift dan pastikan summary tetap dikembalikan & expected_cash tetap 150.000
+        $this->actingAs($this->owner, 'sanctum')
+            ->postJson("/api/v1/cash-sessions/{$sessionId}/close", [
+                'actual_cash' => 150000,
+                'notes' => 'Pas tunai & EDC cocok',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'closed')
+            ->assertJsonPath('data.expected_cash', '150000.00')
+            ->assertJsonPath('data.variance', '0.00')
+            ->assertJsonPath('summary.non_cash_sales_total', 184000)
+            ->assertJsonPath('summary.total_sales_net', 224000);
     }
 }

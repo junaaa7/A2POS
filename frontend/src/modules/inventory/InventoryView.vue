@@ -530,7 +530,7 @@ onMounted(() => loadAll(1));
                     v-model.number="opnameInputs[s.id].physical_qty"
                     type="number"
                     min="0"
-                    step="0.01"
+                    step="any"
                     class="field-input h-9 text-right pos-num w-28 ml-auto"
                   />
                 </td>
@@ -639,7 +639,7 @@ onMounted(() => loadAll(1));
           <input
             v-model.number="moveForm.quantity"
             type="number"
-            step="0.01"
+            step="any"
             required
             class="field-input pos-num"
           />
