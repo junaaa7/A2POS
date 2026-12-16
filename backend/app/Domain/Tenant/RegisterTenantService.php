@@ -21,6 +21,7 @@ class RegisterTenantService
     public function __construct(
         private readonly TenantContext $context,
         private readonly StoreSettingService $storeSettings,
+        private readonly BusinessCategoryPresetService $categoryPresets,
         private readonly LicenseService $licenseService,
         private readonly AuditService $audit
     ) {}
@@ -90,6 +91,9 @@ class RegisterTenantService
                 'description' => 'Biaya operasional harian',
                 'is_active' => true,
             ]);
+
+            // Kategori produk bawaan sesuai jenis usaha toko
+            $this->categoryPresets->seedDefaultCategories($tenant->id, $tenant->business_type);
 
             $owner = User::create([
                 'tenant_id' => $tenant->id,

@@ -23,51 +23,112 @@ class SyncPullService
 
     public function pull(?string $since, SyncDevice $device): array
     {
-        $serverTime = now();
+        $appTimezone = (string) config('app.timezone', 'UTC');
+        $serverTime = now()->setTimezone($appTimezone);
+        $tenantId = $this->context->tenantId() ?? $device->tenant_id;
         $storeId = $this->context->storeId() ?? $device->store_id;
         $branchId = $this->context->branchId() ?? $device->branch_id;
-        $sinceCarbon = ($since !== null && trim($since) !== '') ? Carbon::parse($since) : null;
-        $isDelta = $sinceCarbon !== null;
 
-        $categoriesQuery = Category::where('is_active', true)->orderBy('name');
-        $unitsQuery = Unit::where('is_active', true)->orderBy('name');
-        $customersQuery = Customer::orderBy('name');
+        $sinceDate = null;
+        if ($since !== null && trim($since) !== '') {
+            try {
+                // Pulihkan tanda '+' pada offset timezone bila ter-decode menjadi spasi di query string
+                $normalizedSince = (string) preg_replace('/ (\d{2}:\d{2})$/', '+$1', trim($since));
+                $sinceDate = Carbon::parse($normalizedSince)
+                    ->setTimezone($appTimezone)
+                    ->subSeconds(5);
+            } catch (\Throwable) {
+                $sinceDate = null;
+            }
+        }
+        $isDelta = $sinceDate !== null;
+
+        $categoriesQuery = Category::where('is_active', true)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->orderBy('name');
+        $unitsQuery = Unit::where('is_active', true)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->orderBy('name');
+        $customersQuery = Customer::query()
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->orderBy('name');
         $paymentMethodsQuery = PaymentMethod::where('store_id', $storeId)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('is_active', true)
             ->orderBy('sort_order');
 
+        // Eager load category (bukan whereHas/INNER JOIN) agar produk tanpa kategori (category_id = null) tetap tampil
         $productsQuery = Product::with([
             'category:id,name',
             'baseUnit:id,name,short_name',
             'variants' => fn ($q) => $q->where('is_active', true)->orderBy('name'),
             'productUnits.unit:id,name,short_name',
             'priceTiers',
-            'stocks' => fn ($q) => $q->where('branch_id', $branchId),
+            'stocks' => fn ($q) => $q->when($branchId, fn ($sq) => $sq->where('branch_id', $branchId)),
         ])
-            ->where('is_active', true)
-            ->orderBy('name');
+            ->when($tenantId, fn ($q) => $q->where('products.tenant_id', $tenantId))
+            ->where('products.is_active', true)
+            ->orderBy('products.name');
 
         if ($isDelta) {
-            $categoriesQuery->where('updated_at', '>=', $sinceCarbon);
-            $unitsQuery->where('updated_at', '>=', $sinceCarbon);
-            $customersQuery->where('updated_at', '>=', $sinceCarbon);
-            $paymentMethodsQuery->where('updated_at', '>=', $sinceCarbon);
-            $productsQuery->where(function ($q) use ($sinceCarbon, $branchId) {
-                $q->where('updated_at', '>=', $sinceCarbon)
-                    ->orWhereHas('stocks', fn ($s) => $s->where('branch_id', $branchId)->where('updated_at', '>=', $sinceCarbon))
-                    ->orWhereHas('variants', fn ($v) => $v->where('updated_at', '>=', $sinceCarbon));
+            $categoriesQuery->where(fn ($q) => $q->where('created_at', '>=', $sinceDate)->orWhere('updated_at', '>=', $sinceDate));
+            $unitsQuery->where(fn ($q) => $q->where('created_at', '>=', $sinceDate)->orWhere('updated_at', '>=', $sinceDate));
+            $customersQuery->where(fn ($q) => $q->where('created_at', '>=', $sinceDate)->orWhere('updated_at', '>=', $sinceDate));
+            $paymentMethodsQuery->where(fn ($q) => $q->where('created_at', '>=', $sinceDate)->orWhere('updated_at', '>=', $sinceDate));
+            $productsQuery->where(function ($q) use ($sinceDate, $branchId) {
+                $q->where('products.created_at', '>=', $sinceDate)
+                    ->orWhere('products.updated_at', '>=', $sinceDate)
+                    ->orWhereHas('stocks', fn ($s) => $s
+                        ->when($branchId, fn ($sq) => $sq->where('branch_id', $branchId))
+                        ->where('updated_at', '>=', $sinceDate))
+                    ->orWhereHas('variants', fn ($v) => $v->where('updated_at', '>=', $sinceDate));
             });
         }
 
+        $deletedProductIds = $isDelta
+            ? Product::onlyTrashed()
+                ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+                ->where('deleted_at', '>=', $sinceDate)
+                ->pluck('id')
+                ->merge(
+                    Product::query()
+                        ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+                        ->where('is_active', false)
+                        ->where('updated_at', '>=', $sinceDate)
+                        ->pluck('id')
+                )
+                ->unique()
+                ->values()
+                ->all()
+            : [];
+
+        $deletedCategoryIds = $isDelta
+            ? Category::onlyTrashed()
+                ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+                ->where('deleted_at', '>=', $sinceDate)
+                ->pluck('id')
+                ->merge(
+                    Category::query()
+                        ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+                        ->where('is_active', false)
+                        ->where('updated_at', '>=', $sinceDate)
+                        ->pluck('id')
+                )
+                ->unique()
+                ->values()
+                ->all()
+            : [];
+
         $deletedIds = [
-            'products' => $isDelta
-                ? Product::onlyTrashed()->where('deleted_at', '>=', $sinceCarbon)->pluck('id')->values()->all()
-                : [],
-            'categories' => $isDelta
-                ? Category::onlyTrashed()->where('deleted_at', '>=', $sinceCarbon)->pluck('id')->values()->all()
-                : [],
+            'products' => $deletedProductIds,
+            'categories' => $deletedCategoryIds,
             'customers' => $isDelta
-                ? Customer::onlyTrashed()->where('deleted_at', '>=', $sinceCarbon)->pluck('id')->values()->all()
+                ? Customer::onlyTrashed()
+                    ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+                    ->where('deleted_at', '>=', $sinceDate)
+                    ->pluck('id')
+                    ->values()
+                    ->all()
                 : [],
         ];
 

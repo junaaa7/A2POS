@@ -101,5 +101,52 @@ describe('EscPosBuilder', () => {
     expect(kotText).toContain('1x Nasi Goreng Spesial');
     expect(kotText).toContain('+ Telur Mata Sapi');
     expect(kotText).toContain('* Pedas sedang');
+    expect(kotText).not.toContain('Pelanggan');
+  });
+
+  it('mencetak nama pelanggan pada KOT dan struk baik dari customer_name walk-in maupun relasi transaksi', () => {
+    const walkInKot = bytesToString(
+      buildKitchenTicketBytes(
+        {
+          ticket_number: 'KOT-20261217-0001',
+          order_type: 'takeaway',
+          customer_name: 'Kak Rina',
+          items_snapshot: [{ product_name: 'Kopi Aren', quantity: 1 }],
+        },
+        '80mm'
+      )
+    );
+    expect(walkInKot).toContain('Pelanggan');
+    expect(walkInKot).toContain('Kak Rina');
+
+    const fallbackKot = bytesToString(
+      buildKitchenTicketBytes(
+        {
+          ticket_number: 'KOT-20261217-0002',
+          order_type: 'dine_in',
+          customer_name: null,
+          transaction: { invoice_number: 'INV-002', customer: { name: 'Andi Pratama' } },
+          items_snapshot: [{ product_name: 'Matcha Latte', quantity: 1 }],
+        },
+        '80mm'
+      )
+    );
+    expect(fallbackKot).toContain('Pelanggan');
+    expect(fallbackKot).toContain('Andi Pratama');
+
+    const walkInReceipt = bytesToString(
+      buildReceiptBytes(
+        {
+          invoice_number: 'INV-003',
+          subtotal: 20000,
+          grand_total: 20000,
+          customer_name: 'Kak Rina',
+          items: [{ product_name: 'Kopi Aren', quantity: 1, unit_price: 20000, subtotal: 20000 }],
+        },
+        '58mm'
+      )
+    );
+    expect(walkInReceipt).toContain('Pelanggan');
+    expect(walkInReceipt).toContain('Kak Rina');
   });
 });

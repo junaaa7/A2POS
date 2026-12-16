@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
-import { Plus, Ban, CheckCircle2, X, Building2 } from 'lucide-vue-next';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { Plus, Ban, CheckCircle2, X, Building2, Trash2, AlertTriangle } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useToast } from '../../composables/useToast';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
 import StatusBadge from '../../components/ui/StatusBadge.vue';
 import AppButton from '../../components/ui/AppButton.vue';
+import { sanitizePhoneEvent, sanitizePhonePasteEvent } from '../../utils/phone';
 
 const toast = useToast();
 const loading = ref(true);
@@ -14,6 +15,16 @@ const plans = ref<any[]>([]);
 const search = ref('');
 const statusFilter = ref('');
 const showModal = ref(false);
+
+// Hard Delete 2-Layer Confirmation Modal
+const deleteTarget = ref<any | null>(null);
+const confirmCode = ref('');
+const deleting = ref(false);
+const deleteError = ref('');
+
+const isConfirmCodeMatched = computed(
+  () => Boolean(deleteTarget.value && confirmCode.value.trim() === deleteTarget.value.code)
+);
 
 const form = reactive({
   name: '',
@@ -90,6 +101,41 @@ async function toggleTenantStatus(tenant: any) {
   }
 }
 
+function openDeleteModal(tenant: any) {
+  if (tenant.status !== 'suspended') return;
+  deleteTarget.value = tenant;
+  confirmCode.value = '';
+  deleteError.value = '';
+}
+
+function closeDeleteModal() {
+  if (deleting.value) return;
+  deleteTarget.value = null;
+  confirmCode.value = '';
+  deleteError.value = '';
+}
+
+async function confirmHardDelete() {
+  if (!deleteTarget.value || !isConfirmCodeMatched.value || deleting.value) return;
+  deleting.value = true;
+  deleteError.value = '';
+  try {
+    const target = deleteTarget.value;
+    const { data } = await http.delete(`/super-admin/tenants/${target.id}`, {
+      data: { confirm_code: confirmCode.value.trim() },
+    });
+    deleteTarget.value = null;
+    confirmCode.value = '';
+    toast.success(data.message || `Customer "${target.name}" berhasil dihapus permanen.`);
+    await loadData();
+  } catch (err: any) {
+    deleteError.value = err.response?.data?.message || 'Gagal menghapus customer secara permanen.';
+    toast.error(deleteError.value);
+  } finally {
+    deleting.value = false;
+  }
+}
+
 onMounted(loadData);
 </script>
 
@@ -161,20 +207,42 @@ onMounted(loadData);
               <StatusBadge :status="t.status" />
             </td>
             <td class="px-5 py-3.5 text-right whitespace-nowrap">
-              <button
-                type="button"
-                @click="toggleTenantStatus(t)"
-                class="px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-                :class="
-                  t.status === 'suspended'
-                    ? 'border-green-200 bg-green-50 text-green-700 hover:bg-green-100'
-                    : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                "
-              >
-                <CheckCircle2 v-if="t.status === 'suspended'" class="w-3.5 h-3.5" />
-                <Ban v-else class="w-3.5 h-3.5" />
-                <span>{{ t.status === 'suspended' ? 'Aktifkan' : 'Suspend' }}</span>
-              </button>
+              <div class="inline-flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  @click="toggleTenantStatus(t)"
+                  class="px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  :class="
+                    t.status === 'suspended'
+                      ? 'border-green-200 bg-green-50 text-green-700 hover:bg-green-100'
+                      : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  "
+                >
+                  <CheckCircle2 v-if="t.status === 'suspended'" class="w-3.5 h-3.5" />
+                  <Ban v-else class="w-3.5 h-3.5" />
+                  <span>{{ t.status === 'suspended' ? 'Aktifkan' : 'Suspend' }}</span>
+                </button>
+
+                <button
+                  type="button"
+                  :disabled="t.status !== 'suspended'"
+                  :title="
+                    t.status === 'suspended'
+                      ? 'Hapus permanen customer beserta seluruh data'
+                      : 'Tangguhkan (Suspend) customer terlebih dahulu untuk mengaktifkan hapus permanen'
+                  "
+                  @click="openDeleteModal(t)"
+                  class="px-3 py-1.5 rounded-xl border border-red-200 text-red-600 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                  :class="
+                    t.status === 'suspended'
+                      ? 'bg-white hover:bg-red-50 cursor-pointer'
+                      : 'bg-slate-50 opacity-40 cursor-not-allowed'
+                  "
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                  <span>Hapus</span>
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -226,7 +294,17 @@ onMounted(loadData);
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">No. Telepon</label>
-              <input v-model="form.phone" class="field-input" />
+              <input
+                v-model="form.phone"
+                type="tel"
+                inputmode="numeric"
+                maxlength="13"
+                pattern="[0-9]*"
+                placeholder="081234567890"
+                class="field-input pos-num"
+                @input="form.phone = sanitizePhoneEvent($event, 13)"
+                @paste="form.phone = sanitizePhonePasteEvent($event, 13)"
+              />
             </div>
             <div class="sm:col-span-2">
               <label class="block text-xs font-semibold text-slate-700 mb-1">Paket Lisensi Awal (Opsional)</label>
@@ -248,5 +326,101 @@ onMounted(loadData);
         </div>
       </form>
     </div>
+
+    <!-- Modal Konfirmasi Hapus Permanen Customer (Lapis Pengaman 2) -->
+    <Teleport to="body">
+      <div
+        v-if="deleteTarget"
+        @click.self="closeDeleteModal"
+        class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      >
+        <form
+          @submit.prevent="confirmHardDelete"
+          class="bg-white rounded-2xl max-w-lg w-full border border-red-200 shadow-2xl overflow-hidden"
+        >
+          <div class="px-5 py-4 bg-red-50/80 border-b border-red-200/80 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                <AlertTriangle class="w-5 h-5" />
+              </div>
+              <div>
+                <h3 class="text-base font-bold text-red-900">Hapus Permanen Customer</h3>
+                <p class="text-xs text-red-700/90">Konfirmasi lapis kedua diperlukan</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              :disabled="deleting"
+              @click="closeDeleteModal"
+              class="p-1.5 rounded-xl text-red-400 hover:bg-red-100 hover:text-red-700 cursor-pointer disabled:opacity-40"
+            >
+              <X class="w-5 h-5" />
+            </button>
+          </div>
+
+          <div class="p-5 space-y-4">
+            <div v-if="deleteError" class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+              {{ deleteError }}
+            </div>
+
+            <div class="bg-red-50 border border-red-200 rounded-xl p-4 text-xs text-red-900 leading-relaxed space-y-1.5">
+              <p class="font-bold text-red-700">PERINGATAN: Aksi ini TIDAK DAPAT DIBATALKAN!</p>
+              <p>
+                Menghapus customer akan menghapus secara permanen: <strong>profil toko, seluruh cabang, seluruh akun karyawan, lisensi, produk, riwayat transaksi, laporan, serta file logo &amp; foto produk</strong> milik:
+              </p>
+              <p class="font-bold text-slate-900 pt-1">
+                {{ deleteTarget.name }}
+                <span class="font-normal text-slate-600">({{ deleteTarget.owner_email }})</span>
+              </p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="block text-xs text-slate-700 leading-relaxed">
+                Ketik kode toko
+                <span class="inline-block mx-0.5 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 font-mono font-bold text-slate-900 select-all">
+                  {{ deleteTarget.code }}
+                </span>
+                untuk mengonfirmasi penghapusan:
+              </label>
+              <input
+                v-model="confirmCode"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Masukkan kode toko..."
+                class="field-input font-mono font-semibold tracking-wide"
+                :class="
+                  confirmCode.length > 0 && !isConfirmCodeMatched
+                    ? 'border-red-300 focus:border-red-500'
+                    : isConfirmCodeMatched
+                      ? 'border-green-400 focus:border-green-500'
+                      : ''
+                "
+              />
+              <p v-if="confirmCode.length > 0 && !isConfirmCodeMatched" class="text-[11px] font-medium text-red-600">
+                Kode belum persis sama dengan <span class="font-mono font-bold">{{ deleteTarget.code }}</span> (perhatikan huruf kapital).
+              </p>
+              <p v-else-if="isConfirmCodeMatched" class="text-[11px] font-medium text-green-700">
+                Kode cocok. Tombol hapus permanen kini aktif.
+              </p>
+            </div>
+          </div>
+
+          <div class="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+            <AppButton type="button" variant="secondary" size="sm" :disabled="deleting" @click="closeDeleteModal">
+              Batal
+            </AppButton>
+            <button
+              type="submit"
+              :disabled="!isConfirmCodeMatched || deleting"
+              class="h-9 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-xs"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+              <span>{{ deleting ? 'Menghapus Permanen...' : 'Ya, Hapus Permanen' }}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </Teleport>
   </div>
 </template>

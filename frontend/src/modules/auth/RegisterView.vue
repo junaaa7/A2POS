@@ -23,6 +23,7 @@ import { useAuthStore } from '../../stores/auth';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
 import BrandLogo from '../../components/ui/BrandLogo.vue';
+import { isValidPhoneNumber, sanitizePhoneEvent, sanitizePhoneInput, sanitizePhonePasteEvent } from '../../utils/phone';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -83,6 +84,11 @@ function goToStep2() {
     errorMessage.value = 'Nama lengkap dan alamat email wajib diisi.';
     return;
   }
+  form.phone = sanitizePhoneInput(form.phone, 13);
+  if (form.phone && !isValidPhoneNumber(form.phone, 13)) {
+    errorMessage.value = 'Nomor HP / WhatsApp hanya boleh berisi angka dan maksimal 13 digit.';
+    return;
+  }
   if (form.password.length < 8) {
     errorMessage.value = 'Kata sandi minimal 8 karakter.';
     return;
@@ -100,11 +106,18 @@ async function submitRegister() {
     errorMessage.value = 'Nama toko/usaha wajib diisi.';
     return;
   }
+  const cleanPhone = sanitizePhoneInput(form.phone, 13);
+  form.phone = cleanPhone;
+  if (cleanPhone && !isValidPhoneNumber(cleanPhone, 13)) {
+    errorMessage.value = 'Nomor HP / WhatsApp hanya boleh berisi angka dan maksimal 13 digit.';
+    step.value = 1;
+    return;
+  }
   try {
     await auth.register({
       owner_name: form.owner_name.trim(),
       email: form.email.trim(),
-      phone: form.phone.trim() || undefined,
+      phone: cleanPhone || undefined,
       password: form.password,
       password_confirmation: form.password_confirmation,
       store_name: form.store_name.trim(),
@@ -117,7 +130,7 @@ async function submitRegister() {
     const errors = err.response?.data?.errors;
     const firstErr = errors ? Object.values(errors).flat()[0] : null;
     errorMessage.value = String(firstErr || err.response?.data?.message || 'Pendaftaran gagal. Periksa kembali data Anda.');
-    if (errors?.email || errors?.password || errors?.owner_name) {
+    if (errors?.email || errors?.password || errors?.owner_name || errors?.phone) {
       step.value = 1;
     }
   }
@@ -215,11 +228,31 @@ async function submitRegister() {
               </div>
 
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nomor HP / WhatsApp</label>
+                <div class="flex items-center justify-between mb-1.5">
+                  <label class="block text-xs font-semibold text-slate-700">Nomor HP / WhatsApp</label>
+                  <span
+                    class="text-[11px] pos-num"
+                    :class="form.phone.length > 0 ? 'text-indigo-600 font-semibold' : 'text-slate-400'"
+                  >
+                    {{ form.phone.length > 0 ? `${form.phone.length}/13 digit` : 'Maks. 13 digit' }}
+                  </span>
+                </div>
                 <div class="relative">
                   <Phone class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
-                  <input v-model="form.phone" placeholder="0812-xxxx-xxxx" class="field-input h-11 pl-11 pr-4" />
+                  <input
+                    v-model="form.phone"
+                    type="tel"
+                    inputmode="numeric"
+                    maxlength="13"
+                    pattern="[0-9]*"
+                    autocomplete="tel"
+                    placeholder="081234567890"
+                    class="field-input h-11 pl-11 pr-4 pos-num"
+                    @input="form.phone = sanitizePhoneEvent($event, 13)"
+                    @paste="form.phone = sanitizePhonePasteEvent($event, 13)"
+                  />
                 </div>
+                <p class="text-[11px] text-slate-400 mt-1">Angka saja, tanpa spasi atau tanda hubung.</p>
               </div>
 
               <div>

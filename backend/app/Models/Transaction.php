@@ -19,6 +19,7 @@ class Transaction extends Model
         'branch_id',
         'cashier_id',
         'customer_id',
+        'customer_name',
         'cash_session_id',
         'invoice_number',
         'status',

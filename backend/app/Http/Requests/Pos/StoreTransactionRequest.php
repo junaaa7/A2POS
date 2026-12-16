@@ -23,6 +23,7 @@ class StoreTransactionRequest extends FormRequest
             'dining_table_id' => ['nullable', 'integer', Rule::exists('dining_tables', 'id')->where('tenant_id', $tenantId)],
             'release_table' => ['sometimes', 'boolean'],
             'customer_id' => ['nullable', 'integer', Rule::exists('customers', 'id')->where('tenant_id', $tenantId)],
+            'customer_name' => ['nullable', 'string', 'max:120'],
             'cash_session_id' => ['nullable', 'integer'],
             'discount_type' => ['sometimes', Rule::in(['none', 'fixed', 'percent'])],
             'discount_value' => ['sometimes', 'numeric', 'min:0'],

@@ -69,12 +69,17 @@ class TransactionController extends Controller
                 $term = '%' . $request->string('search')->toString() . '%';
                 $q->where(function ($sub) use ($term) {
                     $sub->where('invoice_number', 'like', $term)
+                        ->orWhere('customer_name', 'like', $term)
                         ->orWhereHas('customer', fn ($c) => $c->where('name', 'like', $term)->orWhere('phone', 'like', $term));
                 });
             })
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->paginate($perPage);
+
+        $transactions->getCollection()->each(function (Transaction $tx) {
+            $tx->setAttribute('customer_name', $this->resolveDisplayCustomerName($tx));
+        });
 
         return response()->json($transactions);
     }
@@ -151,6 +156,7 @@ class TransactionController extends Controller
             : null;
 
         $payload = $transaction->toArray();
+        $payload['customer_name'] = $this->resolveDisplayCustomerName($transaction);
         $payload['receipt_settings'] = $storeConfig['settings']['receipt'] ?? [
             'paper_size' => '58mm',
             'header_text' => $transaction->store?->name ?? 'A2POS',
@@ -160,5 +166,16 @@ class TransactionController extends Controller
         ];
 
         return $payload;
+    }
+
+    private function resolveDisplayCustomerName(Transaction $transaction): ?string
+    {
+        if (is_string($transaction->customer_name) && trim($transaction->customer_name) !== '') {
+            return trim($transaction->customer_name);
+        }
+
+        $linked = $transaction->customer?->name;
+
+        return (is_string($linked) && trim($linked) !== '') ? trim($linked) : null;
     }
 }

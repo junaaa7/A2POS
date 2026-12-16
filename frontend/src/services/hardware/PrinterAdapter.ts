@@ -371,6 +371,15 @@ export async function printReceipt(
   return sendRawEscPos(bytes);
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function printKitchenTicket(
   ticketData: KitchenTicketPrintableData,
   paperOverride?: PaperWidth
@@ -387,18 +396,28 @@ export async function printKitchenTicket(
         message: 'Popup cetak diblokir browser. Izinkan popup untuk mencetak Tiket Dapur.',
       };
     }
+    const displayCustomerName = (
+      ticketData.customer_name ||
+      ticketData.transaction?.customer_name ||
+      ticketData.transaction?.customer?.name ||
+      ''
+    ).trim();
     const itemsHtml = ticketData.items_snapshot
       .map((item) => {
-        const mods = (item.modifiers ?? []).map((m) => `<div style="padding-left:10px;font-size:11px;">+ ${m.name}</div>`).join('');
-        const note = item.notes ? `<div style="padding-left:10px;font-style:italic;font-size:11px;">* ${item.notes}</div>` : '';
+        const mods = (item.modifiers ?? [])
+          .map((m) => `<div style="padding-left:10px;font-size:11px;">+ ${escapeHtml(m.name)}</div>`)
+          .join('');
+        const note = item.notes
+          ? `<div style="padding-left:10px;font-style:italic;font-size:11px;">* ${escapeHtml(item.notes)}</div>`
+          : '';
         return `<div style="margin-bottom:6px;">
-          <div style="font-weight:bold;">${item.quantity}x ${item.product_name}${item.variant_name ? ` (${item.variant_name})` : ''}</div>
+          <div style="font-weight:bold;">${item.quantity}x ${escapeHtml(item.product_name)}${item.variant_name ? ` (${escapeHtml(item.variant_name)})` : ''}</div>
           ${mods}${note}
         </div>`;
       })
       .join('');
 
-    popup.document.write(`<!DOCTYPE html><html><head><title>KOT ${ticketData.ticket_number}</title>
+    popup.document.write(`<!DOCTYPE html><html><head><title>KOT ${escapeHtml(ticketData.ticket_number)}</title>
       <style>
         @page { size: ${paper} auto; margin: 0; }
         body { font-family: monospace; font-size: 12px; width: ${paper}; margin: 0; padding: 8px; }
@@ -407,12 +426,13 @@ export async function printKitchenTicket(
       </style></head><body>
       <div class="center"><strong>TIKET DAPUR (KOT)</strong><br/>${ticketData.order_type === 'takeaway' ? 'TAKEAWAY' : 'DINE-IN'}</div>
       <div class="sep"></div>
-      <div><strong>No:</strong> ${ticketData.ticket_number}</div>
-      ${ticketData.dining_table?.name ? `<div><strong>Meja:</strong> ${ticketData.dining_table.code || ''} ${ticketData.dining_table.name}</div>` : ''}
-      ${ticketData.transaction?.invoice_number ? `<div><strong>Invoice:</strong> ${ticketData.transaction.invoice_number}</div>` : ''}
+      <div><strong>No:</strong> ${escapeHtml(ticketData.ticket_number)}</div>
+      ${ticketData.dining_table?.name ? `<div><strong>Meja:</strong> ${escapeHtml(`${ticketData.dining_table.code || ''} ${ticketData.dining_table.name}`.trim())}</div>` : ''}
+      ${displayCustomerName ? `<div><strong>Pelanggan:</strong> ${escapeHtml(displayCustomerName)}</div>` : ''}
+      ${ticketData.transaction?.invoice_number ? `<div><strong>Invoice:</strong> ${escapeHtml(ticketData.transaction.invoice_number)}</div>` : ''}
       <div class="sep"></div>
       ${itemsHtml}
-      ${ticketData.notes ? `<div class="sep"></div><div><strong>Catatan:</strong> ${ticketData.notes}</div>` : ''}
+      ${ticketData.notes ? `<div class="sep"></div><div><strong>Catatan:</strong> ${escapeHtml(ticketData.notes)}</div>` : ''}
       <script>window.onload=function(){window.print();setTimeout(function(){window.close();},400);};</script>
     </body></html>`);
     popup.document.close();

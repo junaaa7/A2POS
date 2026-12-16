@@ -24,7 +24,7 @@ class CafeModuleService
         $resolvedBranchId = $branchId ?? $this->context->branchId();
 
         return DiningTable::with([
-            'activeTransaction:id,invoice_number,grand_total,status,created_at,customer_id',
+            'activeTransaction:id,invoice_number,grand_total,status,created_at,customer_id,customer_name',
             'activeTransaction.customer:id,name',
         ])
             ->when($resolvedBranchId, fn ($q) => $q->where('branch_id', $resolvedBranchId))
@@ -186,7 +186,8 @@ class CafeModuleService
         }
 
         return DB::transaction(function () use ($transaction, $releaseTableOnComplete) {
-            $transaction->loadMissing(['items', 'diningTable']);
+            $transaction->loadMissing(['items', 'diningTable', 'customer']);
+            $resolvedCustomerName = $this->resolveTransactionCustomerName($transaction);
 
             // Sinkronisasi status meja untuk pesanan dine-in
             if ($transaction->order_type === 'dine_in' && $transaction->dining_table_id) {
@@ -226,12 +227,19 @@ class CafeModuleService
             if ($existing) {
                 $existing->update([
                     'dining_table_id' => $transaction->dining_table_id,
+                    'customer_name' => $resolvedCustomerName,
                     'order_type' => $transaction->order_type === 'takeaway' ? 'takeaway' : 'dine_in',
                     'items_snapshot' => $itemsSnapshot,
                     'notes' => $transaction->notes,
                 ]);
 
-                return $existing->fresh(['diningTable:id,code,name,area', 'transaction:id,invoice_number,status']);
+                return $this->hydrateTicketCustomerName(
+                    $existing->fresh([
+                        'diningTable:id,code,name,area',
+                        'transaction:id,invoice_number,status,customer_id,customer_name',
+                        'transaction.customer:id,name,phone',
+                    ])
+                );
             }
 
             $ticketNumber = $this->generateTicketNumber($transaction->tenant_id);
@@ -241,6 +249,7 @@ class CafeModuleService
                 'branch_id' => $transaction->branch_id,
                 'transaction_id' => $transaction->id,
                 'dining_table_id' => $transaction->dining_table_id,
+                'customer_name' => $resolvedCustomerName,
                 'ticket_number' => $ticketNumber,
                 'order_type' => $transaction->order_type === 'takeaway' ? 'takeaway' : 'dine_in',
                 'status' => 'queued',
@@ -255,9 +264,16 @@ class CafeModuleService
                 'transaction_id' => $transaction->id,
                 'order_type' => $ticket->order_type,
                 'dining_table_id' => $ticket->dining_table_id,
+                'customer_name' => $ticket->customer_name,
             ]);
 
-            return $ticket->load(['diningTable:id,code,name,area', 'transaction:id,invoice_number,status']);
+            return $this->hydrateTicketCustomerName(
+                $ticket->load([
+                    'diningTable:id,code,name,area',
+                    'transaction:id,invoice_number,status,customer_id,customer_name',
+                    'transaction.customer:id,name,phone',
+                ])
+            );
         });
     }
 
@@ -286,14 +302,15 @@ class CafeModuleService
 
         return KitchenTicket::with([
             'diningTable:id,code,name,area,status',
-            'transaction:id,invoice_number,status,customer_id,grand_total',
-            'transaction.customer:id,name',
+            'transaction:id,invoice_number,status,customer_id,customer_name,grand_total',
+            'transaction.customer:id,name,phone',
         ])
             ->when($resolvedBranchId, fn ($q) => $q->where('branch_id', $resolvedBranchId))
             ->when($status, fn ($q) => $q->where('status', $status))
             ->when(!$status && !$includeClosed, fn ($q) => $q->whereIn('status', ['queued', 'preparing', 'ready']))
             ->orderBy('created_at')
-            ->get();
+            ->get()
+            ->each(fn (KitchenTicket $ticket) => $this->hydrateTicketCustomerName($ticket));
     }
 
     public function updateTicketStatus(KitchenTicket $ticket, string $newStatus): KitchenTicket
@@ -304,7 +321,13 @@ class CafeModuleService
             $current = $locked->status;
 
             if ($current === $newStatus) {
-                return $locked->load(['diningTable:id,code,name,area', 'transaction:id,invoice_number,status']);
+                return $this->hydrateTicketCustomerName(
+                    $locked->load([
+                        'diningTable:id,code,name,area',
+                        'transaction:id,invoice_number,status,customer_id,customer_name',
+                        'transaction.customer:id,name,phone',
+                    ])
+                );
             }
 
             $allowed = [
@@ -340,8 +363,36 @@ class CafeModuleService
 
             $this->audit->log('cafe.kitchen_ticket_status_updated', $locked, ['status' => $current], ['status' => $newStatus]);
 
-            return $locked->fresh(['diningTable:id,code,name,area', 'transaction:id,invoice_number,status']);
+            return $this->hydrateTicketCustomerName(
+                $locked->fresh([
+                    'diningTable:id,code,name,area',
+                    'transaction:id,invoice_number,status,customer_id,customer_name',
+                    'transaction.customer:id,name,phone',
+                ])
+            );
         });
+    }
+
+    private function resolveTransactionCustomerName(Transaction $transaction): ?string
+    {
+        if (is_string($transaction->customer_name) && trim($transaction->customer_name) !== '') {
+            return trim($transaction->customer_name);
+        }
+
+        $linked = $transaction->customer?->name;
+
+        return (is_string($linked) && trim($linked) !== '') ? trim($linked) : null;
+    }
+
+    private function hydrateTicketCustomerName(KitchenTicket $ticket): KitchenTicket
+    {
+        $resolved = (is_string($ticket->customer_name) && trim($ticket->customer_name) !== '')
+            ? trim($ticket->customer_name)
+            : ($ticket->transaction?->customer_name ?: $ticket->transaction?->customer?->name ?: null);
+
+        $ticket->setAttribute('customer_name', (is_string($resolved) && trim($resolved) !== '') ? trim($resolved) : null);
+
+        return $ticket;
     }
 
     private function generateTicketNumber(int $tenantId): string

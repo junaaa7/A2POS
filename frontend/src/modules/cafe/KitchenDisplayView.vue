@@ -11,6 +11,7 @@ import {
   Trash2,
   SlidersHorizontal,
   AlertTriangle,
+  User,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { printKitchenTicket } from '../../services/hardware/PrinterAdapter';
@@ -23,6 +24,7 @@ import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 interface KitchenTicketRecord {
   id: number;
   ticket_number: string;
+  customer_name?: string | null;
   order_type: 'dine_in' | 'takeaway';
   status: 'queued' | 'preparing' | 'ready' | 'served' | 'cancelled';
   items_snapshot: Array<{
@@ -40,7 +42,13 @@ interface KitchenTicketRecord {
   ready_at: string | null;
   served_at: string | null;
   dining_table?: { id: number; code: string; name: string; area: string | null } | null;
-  transaction?: { id: number; invoice_number: string; status: string; customer?: { id: number; name: string } | null } | null;
+  transaction?: {
+    id: number;
+    invoice_number: string;
+    status: string;
+    customer_name?: string | null;
+    customer?: { id: number; name: string; phone?: string | null } | null;
+  } | null;
 }
 
 interface ModifierRecord {
@@ -87,6 +95,12 @@ const formatIDR = (val: string | number) =>
 const formatTime = (iso: string) =>
   new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 
+function getDisplayCustomerName(ticket: KitchenTicketRecord): string | null {
+  const raw = ticket.customer_name || ticket.transaction?.customer_name || ticket.transaction?.customer?.name || '';
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 async function loadTickets() {
   loading.value = true;
   try {
@@ -119,7 +133,10 @@ async function advanceStatus(ticket: KitchenTicketRecord, status: KitchenTicketR
 }
 
 async function handlePrintKot(ticket: KitchenTicketRecord) {
-  const res = await printKitchenTicket(ticket);
+  const res = await printKitchenTicket({
+    ...ticket,
+    customer_name: getDisplayCustomerName(ticket),
+  });
   if (res.ok) toast.success(res.message);
   else toast.warning(res.message);
 }
@@ -228,10 +245,17 @@ onBeforeUnmount(() => {
           </div>
           <div v-for="t in queuedTickets" :key="t.id" class="bg-white rounded-2xl border border-amber-200 shadow-2xs p-4 space-y-3">
             <div class="flex items-start justify-between gap-2">
-              <div>
+              <div class="min-w-0">
                 <p class="font-mono text-xs font-bold text-slate-900">{{ t.ticket_number }}</p>
                 <p class="text-xs font-bold text-indigo-700 mt-0.5">
                   {{ t.order_type === 'takeaway' ? 'Takeaway' : t.dining_table ? `${t.dining_table.code} • ${t.dining_table.name}` : 'Dine-in' }}
+                </p>
+                <p
+                  v-if="getDisplayCustomerName(t)"
+                  class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-900 text-xs font-bold max-w-full"
+                >
+                  <User class="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span class="truncate">{{ getDisplayCustomerName(t) }}</span>
                 </p>
               </div>
               <div class="text-right">
@@ -275,10 +299,17 @@ onBeforeUnmount(() => {
           </div>
           <div v-for="t in preparingTickets" :key="t.id" class="bg-white rounded-2xl border border-indigo-200 shadow-2xs p-4 space-y-3">
             <div class="flex items-start justify-between gap-2">
-              <div>
+              <div class="min-w-0">
                 <p class="font-mono text-xs font-bold text-slate-900">{{ t.ticket_number }}</p>
                 <p class="text-xs font-bold text-indigo-700 mt-0.5">
                   {{ t.order_type === 'takeaway' ? 'Takeaway' : t.dining_table ? `${t.dining_table.code} • ${t.dining_table.name}` : 'Dine-in' }}
+                </p>
+                <p
+                  v-if="getDisplayCustomerName(t)"
+                  class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-900 text-xs font-bold max-w-full"
+                >
+                  <User class="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span class="truncate">{{ getDisplayCustomerName(t) }}</span>
                 </p>
               </div>
               <div class="text-right">
@@ -314,10 +345,17 @@ onBeforeUnmount(() => {
           </div>
           <div v-for="t in readyTickets" :key="t.id" class="bg-white rounded-2xl border border-green-300 shadow-2xs p-4 space-y-3">
             <div class="flex items-start justify-between gap-2">
-              <div>
+              <div class="min-w-0">
                 <p class="font-mono text-xs font-bold text-slate-900">{{ t.ticket_number }}</p>
                 <p class="text-xs font-bold text-green-700 mt-0.5">
                   {{ t.order_type === 'takeaway' ? 'Takeaway' : t.dining_table ? `${t.dining_table.code} • ${t.dining_table.name}` : 'Dine-in' }}
+                </p>
+                <p
+                  v-if="getDisplayCustomerName(t)"
+                  class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-900 text-xs font-bold max-w-full"
+                >
+                  <User class="w-3.5 h-3.5 text-green-600 shrink-0" />
+                  <span class="truncate">{{ getDisplayCustomerName(t) }}</span>
                 </p>
               </div>
               <button type="button" @click="handlePrintKot(t)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer" title="Cetak KOT">
@@ -341,9 +379,16 @@ onBeforeUnmount(() => {
         <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Tiket Selesai / Dibatalkan ({{ closedTickets.length }})</h4>
         <div class="divide-y divide-slate-100 text-xs">
           <div v-for="t in closedTickets" :key="t.id" class="py-2.5 flex items-center justify-between gap-2">
-            <div>
+            <div class="flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0">
               <span class="font-mono font-bold text-slate-800">{{ t.ticket_number }}</span>
-              <span class="text-slate-500 ml-2">{{ t.dining_table?.name || 'Takeaway' }}</span>
+              <span class="text-slate-500">{{ t.order_type === 'takeaway' ? 'Takeaway' : t.dining_table?.name || 'Dine-in' }}</span>
+              <span
+                v-if="getDisplayCustomerName(t)"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-semibold"
+              >
+                <User class="w-3 h-3 text-slate-500 shrink-0" />
+                <span>{{ getDisplayCustomerName(t) }}</span>
+              </span>
             </div>
             <StatusBadge :status="t.status" />
           </div>

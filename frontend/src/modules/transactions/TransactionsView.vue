@@ -451,7 +451,7 @@ onMounted(async () => {
             </td>
             <td class="px-4 py-3">
               <p class="font-semibold text-slate-800">{{ tx.cashier?.name || '—' }}</p>
-              <p class="text-xs text-slate-500">{{ tx.customer?.name || 'Pelanggan Umum' }}</p>
+              <p class="text-xs text-slate-500">{{ tx.customer_name || tx.customer?.name || 'Pelanggan Umum' }}</p>
             </td>
             <td class="px-4 py-3">
               <div v-if="tx.payments && tx.payments.length > 0" class="flex flex-wrap gap-1">
@@ -626,7 +626,7 @@ onMounted(async () => {
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
             <p class="text-slate-500">Pelanggan</p>
-            <p class="font-bold text-slate-900 mt-0.5">{{ selectedTx.customer?.name || 'Pelanggan Umum' }}</p>
+            <p class="font-bold text-slate-900 mt-0.5">{{ selectedTx.customer_name || selectedTx.customer?.name || 'Pelanggan Umum' }}</p>
             <p v-if="selectedTx.customer?.phone" class="text-slate-500 pos-num mt-0.5">{{ selectedTx.customer.phone }}</p>
           </div>
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">

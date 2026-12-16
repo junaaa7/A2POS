@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { registerSW } from 'virtual:pwa-register';
 import { useAuthStore } from './auth';
 import { useLicenseStore } from './license';
@@ -28,6 +28,8 @@ export const useSyncStore = defineStore('sync', () => {
   const conflictCount = ref<number>(0);
   const lastSyncedAt = ref<string | null>(null);
   const lastSyncError = ref<string | null>(null);
+  const catalogDirty = ref<boolean>(false);
+  const catalogVersion = ref<number>(0);
 
   // PWA Installation & Service Worker state
   const deferredInstallPrompt = ref<BeforeInstallPromptEvent | null>(null);
@@ -38,6 +40,21 @@ export const useSyncStore = defineStore('sync', () => {
 
   let initialized = false;
   let syncTimer: number | null = null;
+  let activePullPromise: Promise<{ serverTime: string; syncType: 'full' | 'delta'; productCount: number } | null> | null = null;
+  let lastTenantId: number | null = auth.user?.tenant?.id ?? null;
+
+  watch(
+    () => auth.user?.tenant?.id ?? null,
+    (nextTenantId) => {
+      if (nextTenantId !== lastTenantId) {
+        catalogDirty.value = false;
+        lastSyncedAt.value = null;
+        lastSyncError.value = null;
+        activePullPromise = null;
+        lastTenantId = nextTenantId;
+      }
+    }
+  );
 
   async function refreshStats() {
     const tenantId = auth.user?.tenant?.id;
@@ -56,9 +73,58 @@ export const useSyncStore = defineStore('sync', () => {
     conflictCount.value = stats.conflicts;
   }
 
-  async function syncNow(forceFullPull = false) {
+  async function pullCatalog(forceFull = false) {
     const tenantId = auth.user?.tenant?.id;
     const branchId = auth.user?.branch?.id ?? null;
+    if (!tenantId || !auth.isAuthenticated || !isOnline.value || !auth.can('pos.access')) {
+      return null;
+    }
+
+    if (activePullPromise) {
+      await activePullPromise.catch(() => null);
+      if (!forceFull && !catalogDirty.value) {
+        return null;
+      }
+    }
+
+    const shouldFull = Boolean(forceFull || catalogDirty.value);
+    const run = (async () => {
+      const pullResult = await pullCatalogToLocal(tenantId, branchId, shouldFull);
+      lastSyncedAt.value = pullResult.serverTime;
+      lastSyncError.value = null;
+      catalogDirty.value = false;
+      catalogVersion.value += 1;
+      return pullResult;
+    })();
+
+    activePullPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (activePullPromise === run) {
+        activePullPromise = null;
+      }
+    }
+  }
+
+  function markCatalogDirty(refreshInBackground = true) {
+    catalogDirty.value = true;
+    if (refreshInBackground && isOnline.value && auth.isAuthenticated && auth.can('pos.access')) {
+      void pullCatalog(true).catch(() => {
+        // Biarkan catalogDirty = true agar PosView otomatis menarik ulang saat dibuka
+      });
+    }
+  }
+
+  function clearCatalogDirty(serverTime?: string | null) {
+    catalogDirty.value = false;
+    if (serverTime) {
+      lastSyncedAt.value = serverTime;
+    }
+  }
+
+  async function syncNow(forceFullPull = false) {
+    const tenantId = auth.user?.tenant?.id;
 
     if (!tenantId || !auth.isAuthenticated || !isOnline.value || isSyncing.value) {
       await refreshStats();
@@ -72,10 +138,9 @@ export const useSyncStore = defineStore('sync', () => {
       // 1. Push seluruh antrean transaksi offline ke server (FIFO)
       await pushOutboxToServer(tenantId);
 
-      // 2. Pull delta katalog terbaru dari server ke IndexedDB (hanya jika punya pos.access)
+      // 2. Pull katalog terbaru dari server ke IndexedDB (hanya jika punya pos.access)
       if (auth.can('pos.access')) {
-        const pullResult = await pullCatalogToLocal(tenantId, branchId, forceFullPull);
-        lastSyncedAt.value = pullResult.serverTime;
+        await pullCatalog(forceFullPull);
       } else {
         lastSyncedAt.value = new Date().toISOString();
       }
@@ -133,7 +198,7 @@ export const useSyncStore = defineStore('sync', () => {
 
     window.addEventListener('online', () => {
       isOnline.value = true;
-      void syncNow(false);
+      void syncNow(catalogDirty.value);
       void license.validateOnline(true);
     });
 
@@ -195,12 +260,17 @@ export const useSyncStore = defineStore('sync', () => {
     conflictCount,
     lastSyncedAt,
     lastSyncError,
+    catalogDirty,
+    catalogVersion,
     canInstall,
     needRefresh,
     offlineReady,
     init,
     dispose,
     refreshStats,
+    pullCatalog,
+    markCatalogDirty,
+    clearCatalogDirty,
     syncNow,
     retryItem,
     clearSynced,

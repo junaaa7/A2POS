@@ -9,6 +9,7 @@ import {
 } from '../services/auth/terminalBinding';
 import { getDeviceFingerprint } from '../services/license/DeviceFingerprint';
 import { getReadableDeviceName } from '../services/sync/DeviceIdentity';
+import { clearLocalCatalogCache } from '../services/sync/SyncEngine';
 import { useLicenseStore } from './license';
 
 export interface UserSession {
@@ -148,6 +149,7 @@ export const useAuthStore = defineStore('auth', () => {
     loading.value = true;
     try {
       const fingerprint = await getDeviceFingerprint();
+      const previousTenantId = user.value?.tenant?.id ?? null;
       const { data } = await http.post('/auth/login', {
         email,
         password,
@@ -155,6 +157,9 @@ export const useAuthStore = defineStore('auth', () => {
         device_name: getReadableDeviceName(),
       });
       applySession(data.token, data.user);
+      if (previousTenantId !== null && previousTenantId !== (data.user?.tenant?.id ?? null)) {
+        await clearLocalCatalogCache();
+      }
       const signedToken = data.license_token || data.signed_token;
       if (signedToken) {
         const licenseStore = useLicenseStore();
@@ -220,6 +225,7 @@ export const useAuthStore = defineStore('auth', () => {
         device_name: getReadableDeviceName(),
       });
       applySession(data.token, data.user);
+      await clearLocalCatalogCache();
       const signedToken = data.license_token || data.signed_token;
       if (signedToken) {
         const licenseStore = useLicenseStore();
@@ -256,6 +262,7 @@ export const useAuthStore = defineStore('auth', () => {
       // Abaikan error network saat logout
     } finally {
       clearSession();
+      await clearLocalCatalogCache();
     }
   }
 

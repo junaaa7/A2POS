@@ -2,6 +2,10 @@
 import { onMounted, reactive, ref } from 'vue';
 import { CheckCircle, Plus } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
+import { useSyncStore } from '../../stores/sync';
+import { sanitizePhoneEvent, sanitizePhonePasteEvent } from '../../utils/phone';
+
+const sync = useSyncStore();
 
 const tab = ref<'customers' | 'suppliers' | 'purchases'>('customers');
 const customers = ref<any[]>([]);
@@ -29,6 +33,7 @@ async function loadAll() {
 async function addCustomer() {
   await http.post('/customers', custForm);
   Object.assign(custForm, { name: '', phone: '', address: '' });
+  sync.markCatalogDirty(true);
   await loadAll();
 }
 
@@ -49,6 +54,7 @@ async function addPO() {
 
 async function confirmPO(id: number) {
   await http.post(`/purchases/${id}/confirm`);
+  sync.markCatalogDirty(true);
   await loadAll();
 }
 
@@ -67,7 +73,17 @@ onMounted(loadAll);
     <div v-if="tab === 'customers'" class="space-y-4">
       <form @submit.prevent="addCustomer" class="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3">
         <input v-model="custForm.name" placeholder="Nama Pelanggan" required class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-        <input v-model="custForm.phone" placeholder="No. HP" class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+        <input
+          v-model="custForm.phone"
+          type="tel"
+          inputmode="numeric"
+          maxlength="13"
+          pattern="[0-9]*"
+          placeholder="081234567890"
+          class="px-3 py-2 rounded-lg border border-slate-300 text-sm pos-num"
+          @input="custForm.phone = sanitizePhoneEvent($event, 13)"
+          @paste="custForm.phone = sanitizePhonePasteEvent($event, 13)"
+        />
         <input v-model="custForm.address" placeholder="Alamat" class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
         <button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium inline-flex items-center justify-center gap-1"><Plus class="w-4 h-4" /> Tambah</button>
       </form>
@@ -84,7 +100,17 @@ onMounted(loadAll);
       <form @submit.prevent="addSupplier" class="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3">
         <input v-model="supForm.name" placeholder="Nama Supplier" required class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
         <input v-model="supForm.contact_person" placeholder="PIC / Kontak" class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-        <input v-model="supForm.phone" placeholder="No. Telepon" class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+        <input
+          v-model="supForm.phone"
+          type="tel"
+          inputmode="numeric"
+          maxlength="13"
+          pattern="[0-9]*"
+          placeholder="081234567890"
+          class="px-3 py-2 rounded-lg border border-slate-300 text-sm pos-num"
+          @input="supForm.phone = sanitizePhoneEvent($event, 13)"
+          @paste="supForm.phone = sanitizePhonePasteEvent($event, 13)"
+        />
         <button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium inline-flex items-center justify-center gap-1"><Plus class="w-4 h-4" /> Tambah</button>
       </form>
       <div class="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">

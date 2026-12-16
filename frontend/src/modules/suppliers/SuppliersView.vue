@@ -11,12 +11,15 @@ import {
   AlertTriangle,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
+import { useSyncStore } from '../../stores/sync';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
+import { sanitizePhoneEvent, sanitizePhonePasteEvent } from '../../utils/phone';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
 import StatusBadge from '../../components/ui/StatusBadge.vue';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 
+const sync = useSyncStore();
 const toast = useToast();
 
 const tab = ref<'suppliers' | 'purchases'>('suppliers');
@@ -237,6 +240,7 @@ async function executeConfirmPo() {
     await http.post(`/purchases/${confirmPoTarget.value.id}/confirm`);
     toast.success(`PO ${confirmPoTarget.value.po_number} dikonfirmasi! Stok & HPP rata-rata diperbarui.`);
     confirmPoTarget.value = null;
+    sync.markCatalogDirty(true);
     await loadAll();
   } catch (err: any) {
     toast.error(err.response?.data?.message || 'Gagal mengonfirmasi PO.');
@@ -442,7 +446,17 @@ onMounted(loadAll);
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Telepon</label>
-            <input v-model="supForm.phone" placeholder="0812xxxx" class="field-input pos-num" />
+            <input
+              v-model="supForm.phone"
+              type="tel"
+              inputmode="numeric"
+              maxlength="13"
+              pattern="[0-9]*"
+              placeholder="081234567890"
+              class="field-input pos-num"
+              @input="supForm.phone = sanitizePhoneEvent($event, 13)"
+              @paste="supForm.phone = sanitizePhonePasteEvent($event, 13)"
+            />
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Email</label>

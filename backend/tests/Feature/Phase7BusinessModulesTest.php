@@ -16,11 +16,14 @@ use App\Models\ServiceAssignment;
 use App\Models\Stock;
 use App\Models\Store;
 use App\Models\Tenant;
+use App\Models\Transaction;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class Phase7BusinessModulesTest extends TestCase
@@ -579,5 +582,146 @@ class Phase7BusinessModulesTest extends TestCase
 
         $this->assertStringContainsString('camera=(self)', (string) $res->headers->get('Permissions-Policy'));
         $this->assertStringContainsString('usb=(self)', (string) $res->headers->get('Permissions-Policy'));
+    }
+
+    public function test_kitchen_tickets_persist_and_resolve_customer_name_for_registered_walkin_empty_and_legacy_tickets(): void
+    {
+        $headers = $this->authHeaders();
+        $this->postJson('/api/v1/settings/business-preset', ['preset' => 'cafe_restaurant'], $headers)->assertOk();
+
+        $coffee = Product::create([
+            'tenant_id' => $this->tenant->id,
+            'base_unit_id' => $this->pcs->id,
+            'type' => 'standard',
+            'sku' => 'KOPI-KDS',
+            'name' => 'Kopi Aren',
+            'cost_price' => 8000,
+            'sell_price' => 20000,
+            'track_stock' => true,
+        ]);
+        Stock::create([
+            'tenant_id' => $this->tenant->id,
+            'branch_id' => $this->branch->id,
+            'product_id' => $coffee->id,
+            'quantity' => 50,
+        ]);
+
+        $customer = Customer::create([
+            'tenant_id' => $this->tenant->id,
+            'name' => 'Andi Pratama',
+            'phone' => '081234567890',
+        ]);
+
+        // 1. Checkout Cafe dengan customer_id terdaftar
+        $txRegistered = $this->postJson('/api/v1/transactions', [
+            'status' => 'completed',
+            'order_type' => 'dine_in',
+            'customer_id' => $customer->id,
+            'items' => [['product_id' => $coffee->id, 'quantity' => 1]],
+            'payments' => [['payment_method_id' => $this->cashMethod->id, 'amount' => 20000]],
+        ], $headers)
+            ->assertCreated()
+            ->assertJsonPath('data.customer_name', 'Andi Pratama');
+
+        $ticketRegistered = KitchenTicket::where('transaction_id', $txRegistered->json('data.id'))->firstOrFail();
+        $this->assertSame('Andi Pratama', $ticketRegistered->customer_name);
+
+        // 2. Checkout Cafe Walk-in (customer_id = null) dengan input manual customer_name
+        $txWalkIn = $this->postJson('/api/v1/transactions', [
+            'status' => 'completed',
+            'order_type' => 'takeaway',
+            'customer_id' => null,
+            'customer_name' => '  Kak Rina  ',
+            'items' => [['product_id' => $coffee->id, 'quantity' => 1]],
+            'payments' => [['payment_method_id' => $this->cashMethod->id, 'amount' => 20000]],
+        ], $headers)
+            ->assertCreated()
+            ->assertJsonPath('data.customer_name', 'Kak Rina');
+
+        $ticketWalkIn = KitchenTicket::where('transaction_id', $txWalkIn->json('data.id'))->firstOrFail();
+        $this->assertSame('Kak Rina', $ticketWalkIn->customer_name);
+
+        // 3. Checkout Cafe tanpa customer_id dan tanpa customer_name -> null
+        $txEmpty = $this->postJson('/api/v1/transactions', [
+            'status' => 'completed',
+            'order_type' => 'takeaway',
+            'items' => [['product_id' => $coffee->id, 'quantity' => 1]],
+            'payments' => [['payment_method_id' => $this->cashMethod->id, 'amount' => 20000]],
+        ], $headers)
+            ->assertCreated();
+
+        $this->assertNull($txEmpty->json('data.customer_name'));
+        $ticketEmpty = KitchenTicket::where('transaction_id', $txEmpty->json('data.id'))->firstOrFail();
+        $this->assertNull($ticketEmpty->customer_name);
+
+        // 4. Fallback tiket lama: customer_name di kitchen_tickets & transactions null, tetapi transaction.customer_id terisi
+        $legacyTx = Transaction::create([
+            'tenant_id' => $this->tenant->id,
+            'store_id' => $this->store->id,
+            'branch_id' => $this->branch->id,
+            'cashier_id' => $this->owner->id,
+            'customer_id' => $customer->id,
+            'customer_name' => null,
+            'invoice_number' => 'INV-LEGACY-0001',
+            'status' => 'completed',
+            'order_type' => 'dine_in',
+            'subtotal' => 20000,
+            'item_discount_total' => 0,
+            'discount_type' => 'none',
+            'discount_value' => 0,
+            'discount_amount' => 0,
+            'tax_amount' => 0,
+            'grand_total' => 20000,
+            'paid_amount' => 20000,
+            'change_amount' => 0,
+            'completed_at' => now(),
+        ]);
+        $legacyTicket = KitchenTicket::create([
+            'tenant_id' => $this->tenant->id,
+            'branch_id' => $this->branch->id,
+            'transaction_id' => $legacyTx->id,
+            'customer_name' => null,
+            'ticket_number' => 'KOT-LEGACY-0001',
+            'order_type' => 'dine_in',
+            'status' => 'queued',
+            'items_snapshot' => [],
+        ]);
+        DB::table('kitchen_tickets')->where('id', $legacyTicket->id)->update(['customer_name' => null]);
+
+        // 5. Offline sync push dengan customer_name walk-in tetap tersimpan di transaksi & KOT
+        $syncRes = $this->postJson('/api/v1/sync/push', [
+            'items' => [
+                [
+                    'client_uuid' => (string) Str::uuid(),
+                    'idempotency_key' => (string) Str::uuid(),
+                    'entity_type' => 'transaction',
+                    'payload' => [
+                        'status' => 'completed',
+                        'order_type' => 'takeaway',
+                        'customer_id' => null,
+                        'customer_name' => 'Mas Budi',
+                        'items' => [['product_id' => $coffee->id, 'quantity' => 1]],
+                        'payments' => [['payment_method_id' => $this->cashMethod->id, 'amount' => 20000]],
+                    ],
+                ],
+            ],
+        ], array_merge($headers, ['X-Device-ID' => 'dev-kds-' . Str::uuid()]))
+            ->assertOk()
+            ->assertJsonPath('results.0.status', 'synced');
+
+        $syncedTxId = (int) $syncRes->json('results.0.server_id');
+        $ticketSynced = KitchenTicket::where('transaction_id', $syncedTxId)->firstOrFail();
+        $this->assertSame('Mas Budi', $ticketSynced->customer_name);
+
+        // Verifikasi GET /api/v1/modules/cafe/kitchen-tickets mengembalikan semua nama + fallback + phone
+        $listRes = $this->getJson('/api/v1/modules/cafe/kitchen-tickets', $headers)->assertOk();
+        $byId = collect($listRes->json('data'))->keyBy('id');
+
+        $this->assertSame('Andi Pratama', $byId[$ticketRegistered->id]['customer_name']);
+        $this->assertSame('081234567890', $byId[$ticketRegistered->id]['transaction']['customer']['phone']);
+        $this->assertSame('Kak Rina', $byId[$ticketWalkIn->id]['customer_name']);
+        $this->assertNull($byId[$ticketEmpty->id]['customer_name']);
+        $this->assertSame('Andi Pratama', $byId[$legacyTicket->id]['customer_name']);
+        $this->assertSame('Mas Budi', $byId[$ticketSynced->id]['customer_name']);
     }
 }

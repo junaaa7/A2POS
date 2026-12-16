@@ -20,6 +20,7 @@ class KitchenTicket extends Model
         'branch_id',
         'transaction_id',
         'dining_table_id',
+        'customer_name',
         'ticket_number',
         'order_type',
         'status',

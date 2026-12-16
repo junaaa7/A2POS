@@ -75,6 +75,12 @@ const isOfflineReceipt = computed(() =>
   Boolean(props.transaction && (props.transaction.id === 0 || props.transaction.invoice_number.startsWith('OFF-')))
 );
 
+const displayCustomerName = computed(() => {
+  const raw = props.transaction?.customer_name || props.transaction?.customer?.name || '';
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+});
+
 const formattedDateTime = computed(() => {
   const raw = props.transaction?.completed_at || props.transaction?.created_at;
   if (!raw) return '-';
@@ -242,7 +248,7 @@ onBeforeUnmount(removePrintPageStyle);
             <div class="flex justify-between gap-2"><span>No. Struk</span><span class="font-semibold text-right">{{ transaction.invoice_number }}</span></div>
             <div class="flex justify-between gap-2"><span>Tanggal</span><span class="text-right">{{ formattedDateTime }}</span></div>
             <div v-if="receiptSettings.show_cashier && transaction.cashier" class="flex justify-between gap-2"><span>Kasir</span><span class="text-right">{{ transaction.cashier.name }}</span></div>
-            <div v-if="transaction.customer" class="flex justify-between gap-2"><span>Pelanggan</span><span class="text-right">{{ transaction.customer.name }}</span></div>
+            <div v-if="displayCustomerName" class="flex justify-between gap-2"><span>Pelanggan</span><span class="text-right">{{ displayCustomerName }}</span></div>
             <div v-if="transaction.dining_table" class="flex justify-between gap-2">
               <span>Meja</span>
               <span class="text-right">{{ transaction.dining_table.name }} ({{ transaction.order_type === 'takeaway' ? 'Takeaway' : 'Dine-in' }})</span>
@@ -377,7 +383,7 @@ onBeforeUnmount(removePrintPageStyle);
           <div class="flex justify-between"><span>No:</span><span class="font-bold">{{ transaction.invoice_number }}</span></div>
           <div class="flex justify-between"><span>Tgl:</span><span>{{ formattedDateTime }}</span></div>
           <div v-if="receiptSettings.show_cashier && transaction.cashier" class="flex justify-between"><span>Kasir:</span><span>{{ transaction.cashier.name }}</span></div>
-          <div v-if="transaction.customer" class="flex justify-between"><span>Pelanggan:</span><span>{{ transaction.customer.name }}</span></div>
+          <div v-if="displayCustomerName" class="flex justify-between"><span>Pelanggan:</span><span>{{ displayCustomerName }}</span></div>
           <div v-if="transaction.dining_table" class="flex justify-between"><span>Meja:</span><span>{{ transaction.dining_table.name }}</span></div>
         </div>
         <div class="py-1.5 border-b border-dashed border-black space-y-1">

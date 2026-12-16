@@ -2,6 +2,7 @@
 // app/Http/Controllers/Api/V1/StoreSettingController.php
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Tenant\BusinessCategoryPresetService;
 use App\Domain\Tenant\StoreSettingService;
 use App\Domain\Tenant\TenantContext;
 use App\Http\Controllers\Controller;
@@ -16,6 +17,7 @@ class StoreSettingController extends Controller
 {
     public function __construct(
         private readonly StoreSettingService $service,
+        private readonly BusinessCategoryPresetService $categoryPresets,
         private readonly TenantContext $context
     ) {}
 
@@ -47,14 +49,22 @@ class StoreSettingController extends Controller
     {
         $validated = $request->validate([
             'preset' => ['required', 'string', Rule::in(['retail', 'fashion', 'cafe_restaurant', 'grocery', 'service', 'general'])],
+            'seed_categories' => ['sometimes', 'boolean'],
         ]);
 
         $store = Store::findOrFail($this->context->storeId());
         $updated = $this->service->applyBusinessPreset($store, $validated['preset']);
 
+        $seededCount = 0;
+        if ((bool) ($validated['seed_categories'] ?? false)) {
+            $seeded = $this->categoryPresets->seedDefaultCategories($store->tenant_id, $validated['preset']);
+            $seededCount = count($seeded);
+        }
+
         return response()->json([
             'message' => 'Preset profil bisnis berhasil diterapkan.',
             'preset' => $validated['preset'],
+            'seeded_categories_count' => $seededCount,
             ...$updated,
         ]);
     }

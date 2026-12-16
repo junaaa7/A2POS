@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Search,
@@ -17,7 +17,7 @@ import {
   X,
   Tag,
   MessageSquare,
-  UserPlus,
+  User,
   Layers,
   Package,
   RefreshCw,
@@ -85,7 +85,7 @@ const selectedFashionSize = ref<string | null>(null);
 const showCameraModal = ref(false);
 const showHeldModal = ref(false);
 const showPaymentModal = ref(false);
-const showQuickCustomerModal = ref(false);
+const showMemberPicker = ref(false);
 const activePaymentUid = ref<string | null>(null);
 const paymentError = ref('');
 
@@ -114,8 +114,20 @@ async function executeSwitchCashier() {
   }
 }
 
-// Quick customer form
-const quickCust = reactive({ name: '', phone: '', saving: false, error: '' });
+const selectedMember = computed(() =>
+  pos.selectedCustomerId !== null
+    ? pos.customers.find((c) => c.id === pos.selectedCustomerId) ?? null
+    : null
+);
+
+watch(
+  () => pos.selectedCustomerId,
+  (nextId) => {
+    if (nextId === null) {
+      showMemberPicker.value = false;
+    }
+  }
+);
 
 // Feature flags modul bisnis
 const isFashionEnabled = computed(() => Boolean(auth.user?.settings?.modules?.retail_fashion));
@@ -199,21 +211,24 @@ function paymentIcon(type: PosPaymentMethod['type']) {
 const filteredProducts = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   return pos.products.filter((p) => {
-    if (selectedCategoryId.value !== null && p.category_id !== selectedCategoryId.value) {
+    if (p.is_active === false) {
+      return false;
+    }
+    if (selectedCategoryId.value !== null && Number(p.category_id ?? 0) !== Number(selectedCategoryId.value)) {
       return false;
     }
     if (!q) return true;
     const matchMain =
-      p.name.toLowerCase().includes(q) ||
-      p.sku.toLowerCase().includes(q) ||
-      (p.barcode && p.barcode.toLowerCase().includes(q));
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.sku || '').toLowerCase().includes(q) ||
+      Boolean(p.barcode && p.barcode.toLowerCase().includes(q));
     const matchVariant = p.variants?.some(
       (v) =>
-        v.name.toLowerCase().includes(q) ||
-        v.sku.toLowerCase().includes(q) ||
-        (v.barcode && v.barcode.toLowerCase().includes(q))
+        (v.name || '').toLowerCase().includes(q) ||
+        (v.sku || '').toLowerCase().includes(q) ||
+        Boolean(v.barcode && v.barcode.toLowerCase().includes(q))
     );
-    const matchUnit = p.product_units?.some((u) => u.barcode && u.barcode.toLowerCase().includes(q));
+    const matchUnit = p.product_units?.some((u) => Boolean(u.barcode && u.barcode.toLowerCase().includes(q)));
     return Boolean(matchMain || matchVariant || matchUnit);
   });
 });
@@ -457,23 +472,6 @@ async function submitCheckout() {
   }
 }
 
-async function submitQuickCustomer() {
-  if (!quickCust.name.trim()) return;
-  quickCust.saving = true;
-  quickCust.error = '';
-  try {
-    const created = await pos.quickCreateCustomer(quickCust.name, quickCust.phone);
-    showQuickCustomerModal.value = false;
-    quickCust.name = '';
-    quickCust.phone = '';
-    toast.success(`Pelanggan ${created.name} ditambahkan & dipilih.`);
-  } catch (err: any) {
-    quickCust.error = err.response?.data?.message || 'Gagal menambah pelanggan.';
-  } finally {
-    quickCust.saving = false;
-  }
-}
-
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'F2') {
     e.preventDefault();
@@ -492,6 +490,39 @@ async function loadActiveShiftBadge() {
   }
 }
 
+function ensureValidSelectedCategory() {
+  if (selectedCategoryId.value !== null && !pos.categories.some((c) => Number(c.id) === Number(selectedCategoryId.value))) {
+    selectedCategoryId.value = null;
+  }
+}
+
+async function handleRefreshCatalog() {
+  try {
+    await Promise.all([pos.loadCatalog({ forceFull: true }), pos.loadHeldTransactions()]);
+    ensureValidSelectedCategory();
+    if (sync.isOnline && !pos.catalogFromOfflineCache) {
+      toast.success(`Katalog berhasil diperbarui (${pos.products.length} produk)`);
+    } else {
+      toast.info(`Mode offline — memuat ${pos.products.length} produk dari cache lokal.`);
+    }
+  } catch (err: any) {
+    toast.error(err?.response?.data?.message || 'Gagal memperbarui katalog dari server.');
+  }
+}
+
+watch(
+  () => sync.catalogVersion,
+  async () => {
+    if (pos.loadingCatalog) return;
+    try {
+      await pos.hydrateCatalogFromLocal();
+      ensureValidSelectedCategory();
+    } catch {
+      // Abaikan bila gagal membaca cache lokal
+    }
+  }
+);
+
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown);
   hidBarcodeListener = new HidBarcodeListener({
@@ -500,7 +531,14 @@ onMounted(async () => {
   });
   hidBarcodeListener.start();
 
-  await Promise.all([pos.loadCatalog(), pos.loadHeldTransactions(), loadActiveShiftBadge()]);
+  await Promise.all([
+    pos.loadCatalog().catch((err: any) => {
+      toast.error(err?.response?.data?.message || 'Gagal memuat katalog terbaru dari server.');
+    }),
+    pos.loadHeldTransactions(),
+    loadActiveShiftBadge(),
+  ]);
+  ensureValidSelectedCategory();
 
   if (isCafeEnabled.value && pos.orderType === 'retail') {
     pos.orderType = 'dine_in';
@@ -610,12 +648,12 @@ onBeforeUnmount(() => {
 
           <button
             type="button"
-            @click="pos.loadCatalog()"
-            :disabled="pos.loadingCatalog"
-            class="h-12 w-12 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 inline-flex items-center justify-center shrink-0 transition-all active:scale-[0.98]"
-            title="Segarkan katalog produk"
+            @click="handleRefreshCatalog"
+            :disabled="pos.loadingCatalog || sync.isSyncing"
+            class="h-12 w-12 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 inline-flex items-center justify-center shrink-0 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+            title="Segarkan penuh katalog produk dari server"
           >
-            <RefreshCw class="w-4 h-4" :class="pos.loadingCatalog ? 'animate-spin' : ''" />
+            <RefreshCw class="w-4 h-4" :class="pos.loadingCatalog || sync.isSyncing ? 'animate-spin' : ''" />
           </button>
         </div>
 
@@ -723,8 +761,8 @@ onBeforeUnmount(() => {
 
       <!-- Scrollable Product Grid -->
       <div class="flex-1 md:overflow-y-auto md:pr-1">
-        <!-- Skeleton Loader -->
-        <div v-if="pos.loadingCatalog" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5 animate-pulse">
+        <!-- Skeleton Loader (hanya saat belum ada produk dari cache) -->
+        <div v-if="pos.loadingCatalog && pos.products.length === 0" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5 animate-pulse">
           <div v-for="n in 8" :key="n" class="card-surface overflow-hidden">
             <div class="aspect-[4/3] bg-slate-100" />
             <div class="p-3 space-y-2">
@@ -919,25 +957,60 @@ onBeforeUnmount(() => {
         </select>
       </div>
 
-      <!-- Customer Selector -->
-      <div class="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 shrink-0">
-        <select
-          v-model="pos.selectedCustomerId"
-          class="flex-1 h-9 px-3 rounded-xl border border-slate-200 text-xs bg-slate-50/60 focus:bg-white focus:outline-none focus:border-indigo-500"
+      <!-- Order Customer Name (Walk-in primary, optional Member picker) -->
+      <div class="px-4 py-2.5 border-b border-slate-100 space-y-1.5 shrink-0">
+        <template v-if="pos.selectedCustomerId === null">
+          <div class="relative">
+            <User class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+            <input
+              v-model="pos.customerName"
+              type="text"
+              maxlength="80"
+              placeholder="Nama pelanggan / atas nama (opsional)..."
+              title="Hanya dicatat pada data pesanan, struk, dan tiket dapur (tidak disimpan ke database pelanggan)"
+              class="w-full h-9 pl-11 pr-4 rounded-xl border border-slate-200 text-xs bg-slate-50/60 focus:bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            />
+          </div>
+          <div class="flex items-center justify-between gap-2 px-0.5">
+            <span class="text-[10px] text-slate-400">Hanya dicatat pada pesanan &amp; struk</span>
+            <button
+              v-if="pos.customers.length > 0"
+              type="button"
+              @click="showMemberPicker = !showMemberPicker"
+              class="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer shrink-0"
+            >
+              {{ showMemberPicker ? 'Tutup Member' : 'Pilih Member' }}
+            </button>
+          </div>
+          <select
+            v-if="pos.customers.length > 0 && showMemberPicker"
+            v-model="pos.selectedCustomerId"
+            class="w-full h-9 px-3 rounded-xl border border-indigo-200 text-xs bg-indigo-50/40 focus:bg-white text-slate-800 focus:outline-none focus:border-indigo-500"
+          >
+            <option :value="null">Tanpa Member (Walk-in)</option>
+            <option v-for="c in pos.customers" :key="c.id" :value="c.id">
+              {{ c.name }}{{ c.phone && c.phone !== '-' ? ` (${c.phone})` : '' }}
+            </option>
+          </select>
+        </template>
+        <div
+          v-else
+          class="flex items-center justify-between gap-2 h-9 px-3 rounded-xl border border-indigo-200 bg-indigo-50/60 text-xs"
         >
-          <option :value="null">Pelanggan Umum (Walk-in)</option>
-          <option v-for="c in pos.customers" :key="c.id" :value="c.id">
-            {{ c.name }}{{ c.phone && c.phone !== '-' ? ` (${c.phone})` : '' }}
-          </option>
-        </select>
-        <button
-          type="button"
-          @click="showQuickCustomerModal = true"
-          class="h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-indigo-50 hover:text-indigo-600 text-slate-600 inline-flex items-center justify-center shrink-0"
-          title="Tambah Pelanggan Baru"
-        >
-          <UserPlus class="w-4 h-4" />
-        </button>
+          <div class="flex items-center gap-2 min-w-0">
+            <User class="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+            <span class="font-semibold text-slate-900 truncate">{{ selectedMember?.name || 'Member Terpilih' }}</span>
+            <span class="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold shrink-0">Member</span>
+          </div>
+          <button
+            type="button"
+            @click="pos.selectedCustomerId = null"
+            class="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-white/80 cursor-pointer shrink-0"
+            title="Lepas member (kembali ke Walk-in)"
+          >
+            <X class="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       <!-- Scrollable Cart Items -->
@@ -1246,14 +1319,57 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 shrink-0">
-          <select v-model="pos.selectedCustomerId" class="flex-1 h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white">
-            <option :value="null">Pelanggan Umum</option>
-            <option v-for="c in pos.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
-          </select>
-          <button type="button" @click="showQuickCustomerModal = true" class="h-10 w-10 rounded-xl border border-slate-200 flex items-center justify-center text-slate-600">
-            <UserPlus class="w-4 h-4" />
-          </button>
+        <div class="px-4 py-2.5 border-b border-slate-100 space-y-1.5 shrink-0">
+          <template v-if="pos.selectedCustomerId === null">
+            <div class="relative">
+              <User class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+              <input
+                v-model="pos.customerName"
+                type="text"
+                maxlength="80"
+                placeholder="Nama pelanggan / atas nama (opsional)..."
+                title="Hanya dicatat pada data pesanan, struk, dan tiket dapur (tidak disimpan ke database pelanggan)"
+                class="w-full h-10 pl-11 pr-4 rounded-xl border border-slate-200 text-xs bg-slate-50/60 focus:bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+            </div>
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <span class="text-[10px] text-slate-400">Hanya dicatat pada pesanan &amp; struk</span>
+              <button
+                v-if="pos.customers.length > 0"
+                type="button"
+                @click="showMemberPicker = !showMemberPicker"
+                class="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer shrink-0"
+              >
+                {{ showMemberPicker ? 'Tutup Member' : 'Pilih Member' }}
+              </button>
+            </div>
+            <select
+              v-if="pos.customers.length > 0 && showMemberPicker"
+              v-model="pos.selectedCustomerId"
+              class="w-full h-10 px-3 rounded-xl border border-indigo-200 text-xs bg-indigo-50/40 focus:bg-white text-slate-800"
+            >
+              <option :value="null">Tanpa Member (Walk-in)</option>
+              <option v-for="c in pos.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
+            </select>
+          </template>
+          <div
+            v-else
+            class="flex items-center justify-between gap-2 h-10 px-3 rounded-xl border border-indigo-200 bg-indigo-50/60 text-xs"
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <User class="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span class="font-semibold text-slate-900 truncate">{{ selectedMember?.name || 'Member Terpilih' }}</span>
+              <span class="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold shrink-0">Member</span>
+            </div>
+            <button
+              type="button"
+              @click="pos.selectedCustomerId = null"
+              class="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-white/80 cursor-pointer shrink-0"
+              title="Lepas member (kembali ke Walk-in)"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div class="flex-1 overflow-y-auto px-4 divide-y divide-slate-100">
@@ -1471,7 +1587,7 @@ onBeforeUnmount(() => {
                   {{ tx.dining_table.name }}
                 </span>
               </div>
-              <p class="text-xs text-slate-500">{{ tx.items?.length ?? 0 }} item • {{ tx.customer?.name || 'Pelanggan Umum' }}</p>
+              <p class="text-xs text-slate-500">{{ tx.items?.length ?? 0 }} item • {{ tx.customer_name || tx.customer?.name || 'Pelanggan Umum' }}</p>
               <p class="text-base font-bold text-indigo-600 pos-num">{{ formatIDR(tx.grand_total) }}</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -1673,32 +1789,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- MODAL 4: TAMBAH PELANGGAN CEPAT -->
-    <div v-if="showQuickCustomerModal" @click.self="showQuickCustomerModal = false" class="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <form @submit.prevent="submitQuickCustomer" class="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 border border-slate-200 shadow-2xl">
-        <div class="flex items-center justify-between">
-          <h3 class="text-base font-bold text-slate-900">Pelanggan Baru</h3>
-          <button type="button" @click="showQuickCustomerModal = false" class="p-1 text-slate-400 hover:text-slate-600">
-            <X class="w-5 h-5" />
-          </button>
-        </div>
-        <div v-if="quickCust.error" class="p-2.5 rounded-xl bg-red-50 text-red-700 text-xs">{{ quickCust.error }}</div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Nama Pelanggan *</label>
-          <input v-model="quickCust.name" required class="field-input h-10" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Nomor HP (Opsional)</label>
-          <input v-model="quickCust.phone" class="field-input h-10" />
-        </div>
-        <div class="flex justify-end gap-2">
-          <AppButton variant="secondary" size="sm" @click="showQuickCustomerModal = false">Batal</AppButton>
-          <AppButton type="submit" variant="primary" size="sm" :loading="quickCust.saving">Simpan & Pilih</AppButton>
-        </div>
-      </form>
-    </div>
-
-    <!-- MODAL 5: STRUK THERMAL 58mm / 80mm -->
+    <!-- MODAL 4: STRUK THERMAL 58mm / 80mm -->
     <ReceiptPrintModal :show="showReceiptModal" :transaction="receiptTransaction" @close="showReceiptModal = false" />
 
     <!-- MODAL 6: CAMERA BARCODE / QR SCANNER -->

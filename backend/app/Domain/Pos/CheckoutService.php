@@ -112,12 +112,16 @@ class CheckoutService
                 $orderType = 'retail';
             }
 
+            $customerId = !empty($payload['customer_id']) ? (int) $payload['customer_id'] : null;
+            $resolvedCustomerName = $this->resolveCustomerName($payload, $customerId, $tenantId, null);
+
             $txAttributes = [
                 'tenant_id' => $tenantId,
                 'store_id' => $store->id,
                 'branch_id' => $branchId,
                 'cashier_id' => $cashier->id,
-                'customer_id' => $payload['customer_id'] ?? null,
+                'customer_id' => $customerId,
+                'customer_name' => $resolvedCustomerName,
                 'cash_session_id' => $cashSessionId,
                 'invoice_number' => $invoiceNumber,
                 'status' => $status,
@@ -151,7 +155,7 @@ class CheckoutService
             $modules = $settings['modules'] ?? [];
             if (!empty($modules['cafe_restaurant']) && in_array($transaction->order_type, ['dine_in', 'takeaway'], true)) {
                 $this->cafeModule->createKitchenTicketForTransaction(
-                    $transaction->fresh(['items', 'diningTable']),
+                    $transaction->fresh(['items', 'diningTable', 'customer']),
                     (bool) ($payload['release_table'] ?? true)
                 );
             }
@@ -239,8 +243,16 @@ class CheckoutService
             );
 
             $customerId = array_key_exists('customer_id', $payload)
-                ? $payload['customer_id']
+                ? (!empty($payload['customer_id']) ? (int) $payload['customer_id'] : null)
                 : $lockedTx->customer_id;
+
+            $customerFallback = array_key_exists('customer_name', $payload)
+                ? null
+                : ((array_key_exists('customer_id', $payload) && (int) ($payload['customer_id'] ?? 0) !== (int) ($lockedTx->customer_id ?? 0))
+                    ? null
+                    : $lockedTx->customer_name);
+
+            $resolvedCustomerName = $this->resolveCustomerName($payload, $customerId, $lockedTx->tenant_id, $customerFallback);
 
             $notes = array_key_exists('notes', $payload)
                 ? $payload['notes']
@@ -263,6 +275,7 @@ class CheckoutService
             $lockedTx->update([
                 'cashier_id' => $cashier->id,
                 'customer_id' => $customerId,
+                'customer_name' => $resolvedCustomerName,
                 'cash_session_id' => $resolvedCashSessionId,
                 'status' => 'completed',
                 'order_type' => $orderType,
@@ -290,7 +303,7 @@ class CheckoutService
             $modules = $settings['modules'] ?? [];
             if (!empty($modules['cafe_restaurant']) && in_array($lockedTx->order_type, ['dine_in', 'takeaway'], true)) {
                 $this->cafeModule->createKitchenTicketForTransaction(
-                    $lockedTx->fresh(['items', 'diningTable']),
+                    $lockedTx->fresh(['items', 'diningTable', 'customer']),
                     (bool) ($payload['release_table'] ?? true)
                 );
             }
@@ -683,6 +696,31 @@ class CheckoutService
                 'total_spent' => round((float) $customer->total_spent + $grandTotal, 2),
             ]);
         }
+    }
+
+    private function resolveCustomerName(array $payload, ?int $customerId, int $tenantId, ?string $fallback = null): ?string
+    {
+        if (array_key_exists('customer_name', $payload) && is_string($payload['customer_name'])) {
+            $trimmed = trim($payload['customer_name']);
+            if ($trimmed !== '') {
+                return mb_substr($trimmed, 0, 120);
+            }
+        }
+
+        if ($customerId !== null) {
+            $registeredName = Customer::where('tenant_id', $tenantId)
+                ->whereKey($customerId)
+                ->value('name');
+            if (is_string($registeredName) && trim($registeredName) !== '') {
+                return mb_substr(trim($registeredName), 0, 120);
+            }
+        }
+
+        if (is_string($fallback) && trim($fallback) !== '') {
+            return mb_substr(trim($fallback), 0, 120);
+        }
+
+        return null;
     }
 
     private function loadFullTransaction(Transaction $transaction): Transaction

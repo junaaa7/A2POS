@@ -1,56 +1,39 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, type Component } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import {
   Plus,
   LayoutGrid,
   List,
   Pencil,
   Trash2,
-  Package,
-  Coffee,
-  Utensils,
-  Shirt,
-  ShoppingBag,
-  Tag,
-  Sparkles,
-  Wrench,
-  Smartphone,
-  Heart,
-  BookOpen,
-  Home,
   AlertTriangle,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
+import { useAuthStore } from '../../stores/auth';
+import { useSyncStore } from '../../stores/sync';
 import { useToast } from '../../composables/useToast';
+import {
+  getAllCategoryIcons,
+  getCategoryIconsForBusiness,
+  getCategoryPlaceholderForBusiness,
+  resolveCategoryIcon,
+} from '../../utils/categoryIcons';
 import AppButton from '../../components/ui/AppButton.vue';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
 import StatusBadge from '../../components/ui/StatusBadge.vue';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 
+const auth = useAuthStore();
+const sync = useSyncStore();
 const toast = useToast();
 
-const iconCatalog: Array<{ name: string; label: string; component: Component }> = [
-  { name: 'package', label: 'Umum', component: Package },
-  { name: 'coffee', label: 'Minuman', component: Coffee },
-  { name: 'utensils', label: 'Makanan', component: Utensils },
-  { name: 'shirt', label: 'Fashion', component: Shirt },
-  { name: 'shopping-bag', label: 'Belanja', component: ShoppingBag },
-  { name: 'tag', label: 'Promo', component: Tag },
-  { name: 'sparkles', label: 'Kecantikan', component: Sparkles },
-  { name: 'wrench', label: 'Jasa / Servis', component: Wrench },
-  { name: 'smartphone', label: 'Elektronik', component: Smartphone },
-  { name: 'heart', label: 'Kesehatan', component: Heart },
-  { name: 'book-open', label: 'ATK / Buku', component: BookOpen },
-  { name: 'home', label: 'Rumah Tangga', component: Home },
-];
-
-const iconMap: Record<string, Component> = Object.fromEntries(
-  iconCatalog.map((item) => [item.name, item.component])
-);
-
-function getIcon(name?: string | null): Component {
-  return (name && iconMap[name]) || Package;
-}
+const businessType = computed(() => auth.user?.tenant?.business_type || 'general');
+const recommendedIcons = computed(() => getCategoryIconsForBusiness(businessType.value));
+const allIcons = getAllCategoryIcons();
+const canToggleAllIcons = computed(() => recommendedIcons.value.length < allIcons.length);
+const showAllIcons = ref(false);
+const visibleIcons = computed(() => (showAllIcons.value ? allIcons : recommendedIcons.value));
+const namePlaceholder = computed(() => getCategoryPlaceholderForBusiness(businessType.value));
 
 const categories = ref<any[]>([]);
 const loading = ref(false);
@@ -97,17 +80,22 @@ async function loadCategories() {
 function openCreate() {
   editingCategory.value = null;
   errorMsg.value = '';
-  Object.assign(form, { name: '', description: '', icon: 'package', is_active: true });
+  showAllIcons.value = false;
+  const defaultIcon = recommendedIcons.value[0]?.name || 'package';
+  Object.assign(form, { name: '', description: '', icon: defaultIcon, is_active: true });
   showDrawer.value = true;
 }
 
 function openEdit(c: any) {
   editingCategory.value = c;
   errorMsg.value = '';
+  const currentIcon = c.icon || recommendedIcons.value[0]?.name || 'package';
+  const inRecommended = recommendedIcons.value.some((item) => item.name === currentIcon);
+  showAllIcons.value = !inRecommended;
   Object.assign(form, {
     name: c.name || '',
     description: c.description || '',
-    icon: c.icon || 'package',
+    icon: currentIcon,
     is_active: Boolean(c.is_active ?? true),
   });
   showDrawer.value = true;
@@ -125,6 +113,7 @@ async function saveCategory() {
       toast.success('Kategori baru berhasil ditambahkan.');
     }
     showDrawer.value = false;
+    sync.markCatalogDirty(true);
     await loadCategories();
   } catch (err: any) {
     errorMsg.value = err.response?.data?.message || 'Gagal menyimpan kategori.';
@@ -139,6 +128,7 @@ async function toggleActive(c: any) {
   try {
     await http.put(`/categories/${c.id}`, { is_active: next });
     c.is_active = next;
+    sync.markCatalogDirty(true);
     toast.success(`Kategori "${c.name}" ${next ? 'diaktifkan' : 'dinonaktifkan'}.`);
   } catch {
     toast.error('Gagal mengubah status kategori.');
@@ -152,6 +142,7 @@ async function confirmDelete() {
     await http.delete(`/categories/${deleteTarget.value.id}`);
     toast.success(`Kategori "${deleteTarget.value.name}" dihapus.`);
     deleteTarget.value = null;
+    sync.markCatalogDirty(true);
     await loadCategories();
   } catch (err: any) {
     toast.error(err.response?.data?.message || 'Gagal menghapus kategori.');
@@ -215,7 +206,7 @@ onMounted(loadCategories);
         >
           <div class="flex items-start justify-between gap-3">
             <div class="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-              <component :is="getIcon(c.icon)" class="w-5 h-5" />
+              <component :is="resolveCategoryIcon(c.icon)" class="w-5 h-5" />
             </div>
             <button
               type="button"
@@ -282,7 +273,7 @@ onMounted(loadCategories);
             <td class="px-4 py-3">
               <div class="flex items-center gap-3">
                 <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                  <component :is="getIcon(c.icon)" class="w-4 h-4" />
+                  <component :is="resolveCategoryIcon(c.icon)" class="w-4 h-4" />
                 </div>
                 <span class="font-semibold text-slate-900">{{ c.name }}</span>
               </div>
@@ -336,7 +327,7 @@ onMounted(loadCategories);
       <form id="category-form" @submit.prevent="saveCategory" class="space-y-4">
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nama Kategori *</label>
-          <input v-model="form.name" required placeholder="Contoh: Minuman Dingin" class="field-input" />
+          <input v-model="form.name" required :placeholder="namePlaceholder" class="field-input" />
         </div>
 
         <div>
@@ -345,10 +336,20 @@ onMounted(loadCategories);
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-2">Pilih Ikon Kategori</label>
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <label class="block text-xs font-semibold text-slate-700">Pilih Ikon Kategori</label>
+            <button
+              v-if="canToggleAllIcons"
+              type="button"
+              @click="showAllIcons = !showAllIcons"
+              class="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+            >
+              {{ showAllIcons ? 'Sesuai jenis usaha' : 'Lihat semua ikon' }}
+            </button>
+          </div>
           <div class="grid grid-cols-4 gap-2">
             <button
-              v-for="item in iconCatalog"
+              v-for="item in visibleIcons"
               :key="item.name"
               type="button"
               @click="form.icon = item.name"

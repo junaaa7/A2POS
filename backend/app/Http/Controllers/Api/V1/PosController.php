@@ -26,21 +26,25 @@ class PosController extends Controller
 
     public function catalog(Request $request): JsonResponse
     {
+        $tenantId = $this->context->tenantId();
         $storeId = $this->context->storeId();
         $branchId = $this->context->branchId();
 
         $categories = Category::where('is_active', true)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->orderBy('name')
-            ->get(['id', 'parent_id', 'name', 'icon']);
+            ->get(['id', 'tenant_id', 'parent_id', 'name', 'icon']);
 
+        // Eager load category agar produk aktif tanpa kategori (category_id = null) tetap tampil
         $products = Product::with([
             'category:id,name',
             'baseUnit:id,name,short_name',
             'variants' => fn ($q) => $q->where('is_active', true)->orderBy('name'),
             'productUnits.unit:id,name,short_name',
             'priceTiers',
-            'stocks' => fn ($q) => $q->where('branch_id', $branchId),
+            'stocks' => fn ($q) => $q->when($branchId, fn ($sq) => $sq->where('branch_id', $branchId)),
         ])
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('is_active', true)
             ->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->integer('category_id')))
             ->when($request->filled('search'), function ($q) use ($request) {
@@ -52,13 +56,16 @@ class PosController extends Controller
             ->orderBy('name')
             ->get();
 
-        $customers = Customer::orderBy('name')
-            ->get(['id', 'code', 'name', 'phone', 'email', 'total_transactions', 'total_spent']);
+        $customers = Customer::query()
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->orderBy('name')
+            ->get(['id', 'tenant_id', 'code', 'name', 'phone', 'email', 'total_transactions', 'total_spent']);
 
         $paymentMethods = PaymentMethod::where('store_id', $storeId)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('is_active', true)
             ->orderBy('sort_order')
-            ->get(['id', 'code', 'name', 'type', 'requires_online', 'sort_order']);
+            ->get(['id', 'tenant_id', 'store_id', 'code', 'name', 'type', 'requires_online', 'sort_order']);
 
         $store = $storeId ? Store::find($storeId) : null;
         $branch = $branchId ? Branch::find($branchId) : null;
@@ -66,6 +73,7 @@ class PosController extends Controller
         $modules = $storeConfig['settings']['modules'] ?? [];
 
         $response = [
+            'server_time' => now()->toIso8601String(),
             'categories' => $categories,
             'products' => $products,
             'customers' => $customers,
@@ -101,12 +109,14 @@ class PosController extends Controller
 
     public function paymentMethods(): JsonResponse
     {
+        $tenantId = $this->context->tenantId();
         $storeId = $this->context->storeId();
 
         $methods = PaymentMethod::where('store_id', $storeId)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('is_active', true)
             ->orderBy('sort_order')
-            ->get(['id', 'code', 'name', 'type', 'requires_online', 'sort_order']);
+            ->get(['id', 'tenant_id', 'store_id', 'code', 'name', 'type', 'requires_online', 'sort_order']);
 
         return response()->json(['data' => $methods]);
     }

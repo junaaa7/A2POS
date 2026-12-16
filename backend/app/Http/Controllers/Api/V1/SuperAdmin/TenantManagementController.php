@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api\V1\SuperAdmin;
 
 use App\Domain\Audit\AuditService;
 use App\Domain\License\LicenseService;
+use App\Domain\Tenant\BusinessCategoryPresetService;
+use App\Domain\Tenant\TenantPurgeService;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
 use App\Models\PaymentMethod;
@@ -22,6 +24,8 @@ class TenantManagementController extends Controller
 {
     public function __construct(
         private readonly LicenseService $licenseService,
+        private readonly BusinessCategoryPresetService $categoryPresets,
+        private readonly TenantPurgeService $purgeService,
         private readonly AuditService $audit
     ) {}
 
@@ -64,13 +68,15 @@ class TenantManagementController extends Controller
             'name' => ['required', 'string', 'max:150'],
             'code' => ['nullable', 'string', 'max:32', 'unique:tenants,code'],
             'business_type' => ['required', Rule::in(['retail', 'fashion', 'cafe_restaurant', 'grocery', 'service', 'general'])],
-            'phone' => ['nullable', 'string', 'max:30'],
+            'phone' => ['nullable', 'string', 'regex:/^[0-9]{1,13}$/'],
             'address' => ['nullable', 'string', 'max:500'],
             'owner_name' => ['required', 'string', 'max:120'],
             'owner_email' => ['required', 'email', 'unique:tenants,owner_email', 'unique:users,email'],
             'owner_password' => ['required', 'string', 'min:8'],
             'plan_id' => ['nullable', 'integer', 'exists:plans,id'],
             'auto_activate_license' => ['sometimes', 'boolean'],
+        ], [
+            'phone.regex' => 'Nomor HP / WhatsApp hanya boleh berisi angka dan maksimal 13 digit.',
         ]);
 
         $result = DB::transaction(function () use ($validated, $request) {
@@ -119,6 +125,8 @@ class TenantManagementController extends Controller
                     'store_id' => $store->id,
                 ]));
             }
+
+            $this->categoryPresets->seedDefaultCategories($tenant->id, $tenant->business_type);
 
             $owner = User::create([
                 'tenant_id' => $tenant->id,
@@ -175,5 +183,40 @@ class TenantManagementController extends Controller
         $this->audit->log('tenant.status_updated', $tenant, ['status' => $old], ['status' => $validated['status']]);
 
         return response()->json(['data' => $tenant->fresh()]);
+    }
+
+    public function destroy(Request $request, Tenant $tenant): JsonResponse
+    {
+        $validated = $request->validate([
+            'confirm_code' => ['required', 'string'],
+        ], [
+            'confirm_code.required' => "Kode toko konfirmasi wajib diisi. Ketik persis kode toko ({$tenant->code}) untuk melanjutkan.",
+        ]);
+
+        // Lapis 1: Wajib ditangguhkan (suspended) terlebih dahulu
+        if ($tenant->status !== 'suspended') {
+            return response()->json([
+                'message' => 'Customer harus ditangguhkan (Suspended) terlebih dahulu sebelum dapat dihapus permanen.',
+            ], 422);
+        }
+
+        // Lapis 2: Wajib mengetik persis kode toko (case-sensitive)
+        if (trim((string) $validated['confirm_code']) !== $tenant->code) {
+            return response()->json([
+                'message' => "Kode toko konfirmasi tidak cocok. Ketik persis kode toko ({$tenant->code}) untuk melanjutkan.",
+                'errors' => [
+                    'confirm_code' => ["Kode toko konfirmasi tidak cocok. Ketik persis kode toko ({$tenant->code})."],
+                ],
+            ], 422);
+        }
+
+        $name = $tenant->name;
+        $code = $tenant->code;
+        $summary = $this->purgeService->purge($tenant, $request->user());
+
+        return response()->json([
+            'message' => "Customer {$name} ({$code}) beserta seluruh data dan filenya berhasil dihapus permanen.",
+            'deleted' => $summary,
+        ]);
     }
 }

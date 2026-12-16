@@ -1,3 +1,4 @@
+import axios from 'axios';
 import {
   db,
   type LocalCategoryRecord,
@@ -26,10 +27,107 @@ export interface PushBatchOutcome {
 
 let pushMutexLocked = false;
 
+const CATALOG_META_PREFIXES = ['last_pulled_at:', 'store_settings:', 'store_info:', 'branch_info:'];
+
+/**
+ * Mengonversi objek/array (termasuk Vue 3 reactive Proxy bersarang) menjadi plain JS object
+ * agar aman ditulis ke IndexedDB (Structured Clone Algorithm) tanpa melempar DataCloneError.
+ */
+export function toPlainClone<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * Hanya menganggap error sebagai gangguan jaringan bila berasal dari Axios tanpa respons HTTP
+ * (bukan error lokal seperti DataCloneError / DOMException saat menulis IndexedDB).
+ */
+export function isNetworkError(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false;
+  return !err.response && err.code !== 'ERR_CANCELED';
+}
+
 function computeLocalStock(product: PosProduct): number {
   if (!product.track_stock || product.type === 'service') return 0;
   const stocks = product.stocks ?? [];
   return stocks.reduce((sum, s) => sum + Number(s.quantity || 0), 0);
+}
+
+export function normalizeCategoryRecord(raw: any, tenantId: number): LocalCategoryRecord {
+  const plain = toPlainClone(raw);
+  return {
+    ...plain,
+    tenant_id: Number(plain.tenant_id ?? tenantId),
+    parent_id: plain.parent_id === undefined || plain.parent_id === null ? null : Number(plain.parent_id),
+  };
+}
+
+export function normalizeProductRecord(raw: PosProduct, tenantId: number): LocalProductRecord {
+  const plain = toPlainClone(raw) as PosProduct & { tenant_id?: number };
+  return {
+    ...plain,
+    tenant_id: Number(plain.tenant_id ?? tenantId),
+    category_id: plain.category_id === undefined || plain.category_id === null ? null : Number(plain.category_id),
+    base_unit_id: plain.base_unit_id === undefined || plain.base_unit_id === null ? null : Number(plain.base_unit_id),
+    is_active: plain.is_active !== false,
+    local_stock: computeLocalStock(plain),
+  };
+}
+
+export function normalizeCustomerRecord(raw: any, tenantId: number): LocalCustomerRecord {
+  const plain = toPlainClone(raw);
+  return {
+    ...plain,
+    tenant_id: Number(plain.tenant_id ?? tenantId),
+  };
+}
+
+export function normalizePaymentMethodRecord(raw: any, tenantId: number): LocalPaymentMethodRecord {
+  const plain = toPlainClone(raw);
+  return {
+    ...plain,
+    tenant_id: Number(plain.tenant_id ?? tenantId),
+  };
+}
+
+async function clearCatalogMetaInTx(): Promise<void> {
+  const allMetaKeys = await db.meta.toCollection().primaryKeys();
+  const keysToDelete = allMetaKeys.filter(
+    (key) =>
+      key === 'active_tenant_id' ||
+      key === 'last_pulled_at' ||
+      CATALOG_META_PREFIXES.some((prefix) => key.startsWith(prefix))
+  );
+  if (keysToDelete.length > 0) {
+    await db.meta.bulkDelete(keysToDelete);
+  }
+}
+
+/**
+ * Membersihkan seluruh cache katalog & marker last_pulled_at di IndexedDB secara atomik.
+ * TIDAK PERNAH menyentuh tabel outbox (antrean transaksi offline) maupun token lisensi.
+ */
+export async function clearLocalCatalogCache(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    await db.transaction(
+      'rw',
+      [db.products, db.categories, db.customers, db.payment_methods, db.meta],
+      async () => {
+        await Promise.all([
+          db.products.clear(),
+          db.categories.clear(),
+          db.customers.clear(),
+          db.payment_methods.clear(),
+          clearCatalogMetaInTx(),
+        ]);
+      }
+    );
+  } catch {
+    // Abaikan bila IndexedDB tidak tersedia (mis. mode privat ketat)
+  }
 }
 
 function makeOfflineInvoiceNumber(): string {
@@ -45,22 +143,17 @@ export async function pullCatalogToLocal(
   tenantId: number,
   branchId: number | null,
   forceFull = false
-): Promise<{ serverTime: string; syncType: 'full' | 'delta' }> {
-  const pullKey = `last_pulled_at:${tenantId}:${branchId ?? 'default'}`;
+): Promise<{ serverTime: string; syncType: 'full' | 'delta'; productCount: number }> {
+  const normalizedTenantId = Number(tenantId);
+  const pullKey = `last_pulled_at:${normalizedTenantId}:${branchId ?? 'default'}`;
 
-  // Jika pindah tenant, bersihkan cache katalog tenant lama (JANGAN sentuh outbox tenant lain!)
+  // Jika pindah tenant atau belum ada active_tenant_id, paksa Full Pull agar cache lama tidak tercampur
   const activeTenantMeta = await db.meta.get('active_tenant_id');
-  if (activeTenantMeta && activeTenantMeta.value !== tenantId) {
-    await db.transaction('rw', [db.products, db.categories, db.customers, db.payment_methods], async () => {
-      await db.products.where('tenant_id').notEqual(tenantId).delete();
-      await db.categories.where('tenant_id').notEqual(tenantId).delete();
-      await db.customers.where('tenant_id').notEqual(tenantId).delete();
-      await db.payment_methods.where('tenant_id').notEqual(tenantId).delete();
-    });
-    forceFull = true;
-  }
+  const tenantChanged =
+    activeTenantMeta === undefined || Number(activeTenantMeta.value) !== normalizedTenantId;
+  const shouldForceFull = Boolean(forceFull || tenantChanged);
 
-  const lastPulledMeta = forceFull ? undefined : await db.meta.get(pullKey);
+  const lastPulledMeta = shouldForceFull ? undefined : await db.meta.get(pullKey);
   const since = lastPulledMeta?.value as string | undefined;
 
   const { data } = await http.get('/sync/pull', {
@@ -68,53 +161,46 @@ export async function pullCatalogToLocal(
   });
 
   const serverTime: string = data.server_time || new Date().toISOString();
-  const syncType: 'full' | 'delta' = data.sync_type === 'delta' ? 'delta' : 'full';
+  const syncType: 'full' | 'delta' = !shouldForceFull && data.sync_type === 'delta' ? 'delta' : 'full';
+
+  const categories = (data.categories ?? []).map((c: any) => normalizeCategoryRecord(c, normalizedTenantId));
+  const products = (data.products ?? []).map((p: PosProduct) => normalizeProductRecord(p, normalizedTenantId));
+  const customers = (data.customers ?? []).map((c: any) => normalizeCustomerRecord(c, normalizedTenantId));
+  const methods = (data.payment_methods ?? []).map((m: any) => normalizePaymentMethodRecord(m, normalizedTenantId));
+
+  let totalLocalProducts = products.length;
 
   await db.transaction(
     'rw',
     [db.categories, db.products, db.customers, db.payment_methods, db.meta],
     async () => {
+      // Saat Full Pull / ganti tenant, kosongkan seluruh tabel katalog (JANGAN sentuh tabel outbox!)
       if (syncType === 'full') {
-        await db.categories.where('tenant_id').equals(tenantId).delete();
-        await db.products.where('tenant_id').equals(tenantId).delete();
-        await db.customers.where('tenant_id').equals(tenantId).delete();
-        await db.payment_methods.where('tenant_id').equals(tenantId).delete();
+        await Promise.all([
+          db.categories.clear(),
+          db.products.clear(),
+          db.customers.clear(),
+          db.payment_methods.clear(),
+        ]);
+        if (tenantChanged) {
+          await clearCatalogMetaInTx();
+        }
       }
 
-      const categories: LocalCategoryRecord[] = (data.categories ?? []).map((c: any) => ({
-        ...c,
-        tenant_id: c.tenant_id ?? tenantId,
-      }));
       if (categories.length > 0) {
         await db.categories.bulkPut(categories);
       }
-
-      const products: LocalProductRecord[] = (data.products ?? []).map((p: PosProduct) => ({
-        ...p,
-        tenant_id: (p as any).tenant_id ?? tenantId,
-        local_stock: computeLocalStock(p),
-      }));
       if (products.length > 0) {
         await db.products.bulkPut(products);
       }
-
-      const customers: LocalCustomerRecord[] = (data.customers ?? []).map((c: any) => ({
-        ...c,
-        tenant_id: c.tenant_id ?? tenantId,
-      }));
       if (customers.length > 0) {
         await db.customers.bulkPut(customers);
       }
-
-      const methods: LocalPaymentMethodRecord[] = (data.payment_methods ?? []).map((m: any) => ({
-        ...m,
-        tenant_id: m.tenant_id ?? tenantId,
-      }));
       if (methods.length > 0) {
         await db.payment_methods.bulkPut(methods);
       }
 
-      // Hapus entitas yang di-soft-delete di server
+      // Hapus entitas yang di-soft-delete atau dinonaktifkan di server
       const deletedProducts: number[] = data.deleted_ids?.products ?? [];
       if (deletedProducts.length > 0) await db.products.bulkDelete(deletedProducts);
 
@@ -126,16 +212,18 @@ export async function pullCatalogToLocal(
 
       const nowIso = new Date().toISOString();
       await db.meta.bulkPut([
-        { key: 'active_tenant_id', value: tenantId, updated_at: nowIso },
+        { key: 'active_tenant_id', value: normalizedTenantId, updated_at: nowIso },
         { key: pullKey, value: serverTime, updated_at: nowIso },
-        { key: `store_settings:${tenantId}`, value: data.store_settings ?? null, updated_at: nowIso },
-        { key: `store_info:${tenantId}`, value: data.store ?? null, updated_at: nowIso },
-        { key: `branch_info:${tenantId}`, value: data.branch ?? null, updated_at: nowIso },
+        { key: `store_settings:${normalizedTenantId}`, value: toPlainClone(data.store_settings ?? null), updated_at: nowIso },
+        { key: `store_info:${normalizedTenantId}`, value: toPlainClone(data.store ?? null), updated_at: nowIso },
+        { key: `branch_info:${normalizedTenantId}`, value: toPlainClone(data.branch ?? null), updated_at: nowIso },
       ]);
+
+      totalLocalProducts = await db.products.where('tenant_id').equals(normalizedTenantId).count();
     }
   );
 
-  return { serverTime, syncType };
+  return { serverTime, syncType, productCount: totalLocalProducts };
 }
 
 export async function cacheOnlineCatalogToLocal(
@@ -148,49 +236,62 @@ export async function cacheOnlineCatalogToLocal(
     store?: any;
     branch?: any;
     settings?: any;
-  }
+    server_time?: string | null;
+  },
+  branchId: number | null = null
 ): Promise<void> {
+  const normalizedTenantId = Number(tenantId);
+  const categories = (payload.categories ?? []).map((c) => normalizeCategoryRecord(c, normalizedTenantId));
+  const products = (payload.products ?? []).map((p) => normalizeProductRecord(p, normalizedTenantId));
+  const customers = (payload.customers ?? []).map((c) => normalizeCustomerRecord(c, normalizedTenantId));
+  const methods = (payload.payment_methods ?? []).map((m) => normalizePaymentMethodRecord(m, normalizedTenantId));
+  const settings = toPlainClone(payload.settings ?? null);
+  const store = toPlainClone(payload.store ?? null);
+  const branch = toPlainClone(payload.branch ?? null);
+  const pullKey = `last_pulled_at:${normalizedTenantId}:${branchId ?? 'default'}`;
+
   await db.transaction(
     'rw',
     [db.categories, db.products, db.customers, db.payment_methods, db.meta],
     async () => {
-      await db.categories.where('tenant_id').equals(tenantId).delete();
-      await db.products.where('tenant_id').equals(tenantId).delete();
-      await db.customers.where('tenant_id').equals(tenantId).delete();
-      await db.payment_methods.where('tenant_id').equals(tenantId).delete();
+      const activeTenantMeta = await db.meta.get('active_tenant_id');
+      const tenantChanged =
+        activeTenantMeta === undefined || Number(activeTenantMeta.value) !== normalizedTenantId;
 
-      if (payload.categories.length > 0) {
-        await db.categories.bulkPut(
-          payload.categories.map((c) => ({ ...c, tenant_id: c.tenant_id ?? tenantId }))
-        );
+      await Promise.all([
+        db.categories.clear(),
+        db.products.clear(),
+        db.customers.clear(),
+        db.payment_methods.clear(),
+      ]);
+      if (tenantChanged) {
+        await clearCatalogMetaInTx();
       }
-      if (payload.products.length > 0) {
-        await db.products.bulkPut(
-          payload.products.map((p) => ({
-            ...p,
-            tenant_id: (p as any).tenant_id ?? tenantId,
-            local_stock: computeLocalStock(p),
-          }))
-        );
+
+      if (categories.length > 0) {
+        await db.categories.bulkPut(categories);
       }
-      if (payload.customers.length > 0) {
-        await db.customers.bulkPut(
-          payload.customers.map((c) => ({ ...c, tenant_id: c.tenant_id ?? tenantId }))
-        );
+      if (products.length > 0) {
+        await db.products.bulkPut(products);
       }
-      if (payload.payment_methods.length > 0) {
-        await db.payment_methods.bulkPut(
-          payload.payment_methods.map((m) => ({ ...m, tenant_id: (m as any).tenant_id ?? tenantId }))
-        );
+      if (customers.length > 0) {
+        await db.customers.bulkPut(customers);
+      }
+      if (methods.length > 0) {
+        await db.payment_methods.bulkPut(methods);
       }
 
       const nowIso = new Date().toISOString();
-      await db.meta.bulkPut([
-        { key: 'active_tenant_id', value: tenantId, updated_at: nowIso },
-        { key: `store_settings:${tenantId}`, value: payload.settings ?? null, updated_at: nowIso },
-        { key: `store_info:${tenantId}`, value: payload.store ?? null, updated_at: nowIso },
-        { key: `branch_info:${tenantId}`, value: payload.branch ?? null, updated_at: nowIso },
-      ]);
+      const metaEntries = [
+        { key: 'active_tenant_id', value: normalizedTenantId, updated_at: nowIso },
+        { key: `store_settings:${normalizedTenantId}`, value: settings, updated_at: nowIso },
+        { key: `store_info:${normalizedTenantId}`, value: store, updated_at: nowIso },
+        { key: `branch_info:${normalizedTenantId}`, value: branch, updated_at: nowIso },
+      ];
+      if (payload.server_time) {
+        metaEntries.push({ key: pullKey, value: payload.server_time, updated_at: nowIso });
+      }
+      await db.meta.bulkPut(metaEntries);
     }
   );
 }
@@ -247,14 +348,14 @@ export async function enqueueOfflineTransaction(params: {
   const localInvoice = makeOfflineInvoiceNumber();
   const createdAt = new Date().toISOString();
 
-  const receipt: TransactionRecord = {
+  const receipt: TransactionRecord = toPlainClone({
     ...params.receiptPreview,
     id: 0,
     uuid: clientUuid,
     invoice_number: localInvoice,
     created_at: createdAt,
     completed_at: createdAt,
-  };
+  });
 
   const outboxRecord: OutboxItemRecord = {
     client_uuid: clientUuid,
@@ -267,7 +368,7 @@ export async function enqueueOfflineTransaction(params: {
     local_invoice_number: localInvoice,
     server_id: null,
     server_invoice_number: null,
-    payload: params.payload,
+    payload: toPlainClone(params.payload),
     receipt_preview: receipt,
     error_message: null,
     retry_count: 0,
@@ -385,7 +486,7 @@ export async function pushOutboxToServer(tenantId: number): Promise<PushBatchOut
     };
   } catch (err: any) {
     // Jika error jaringan / offline, biarkan tetap 'pending' untuk auto-retry berikutnya
-    if (!err.response) {
+    if (isNetworkError(err)) {
       return { pushed: 0, synced: 0, conflicts: 0, failed: 0 };
     }
     throw err;
@@ -435,3 +536,12 @@ export async function clearSyncedOutboxItems(tenantId: number): Promise<number> 
   }
   return ids.length;
 }
+
+export const SyncEngine = {
+  pullCatalog: pullCatalogToLocal,
+  cacheOnlineCatalog: cacheOnlineCatalogToLocal,
+  loadLocalCatalog,
+  clearLocalCatalogCache,
+  enqueueOfflineTransaction,
+  pushOutboxToServer,
+};

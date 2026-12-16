@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
+import { sanitizePhoneEvent, sanitizePhonePasteEvent } from '../../utils/phone';
 import {
   Plus,
   Pencil,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useAuthStore } from '../../stores/auth';
+import { useSyncStore } from '../../stores/sync';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
@@ -22,6 +24,7 @@ import StatusBadge from '../../components/ui/StatusBadge.vue';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 
 const auth = useAuthStore();
+const sync = useSyncStore();
 const toast = useToast();
 
 const isServiceEnabled = computed(() => Boolean(auth.user?.settings?.modules?.service_business));
@@ -131,6 +134,7 @@ async function saveCustomer() {
       toast.success('Pelanggan baru ditambahkan.');
     }
     showFormDrawer.value = false;
+    sync.markCatalogDirty(true);
     await loadCustomers(page.value);
   } catch (err: any) {
     formError.value = err.response?.data?.message || 'Gagal menyimpan pelanggan.';
@@ -413,7 +417,17 @@ onMounted(() => loadCustomers(1));
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nomor HP / WhatsApp</label>
-          <input v-model="form.phone" placeholder="0812xxxxxxxx" class="field-input pos-num" />
+          <input
+            v-model="form.phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="13"
+            pattern="[0-9]*"
+            placeholder="081234567890"
+            class="field-input pos-num"
+            @input="form.phone = sanitizePhoneEvent($event, 13)"
+            @paste="form.phone = sanitizePhonePasteEvent($event, 13)"
+          />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Email</label>

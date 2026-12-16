@@ -132,8 +132,23 @@ class SyncPushService
             ];
         }
 
-        // 3. Eksekusi checkout offline (Accept-and-Flag) dalam DB::transaction terisolasi
+        // 3. Validasi defensif & eksekusi checkout offline (Accept-and-Flag) dalam DB::transaction terisolasi
         try {
+            if (array_key_exists('customer_name', $payload) && $payload['customer_name'] !== null) {
+                if (!is_string($payload['customer_name'])) {
+                    throw ValidationException::withMessages([
+                        'customer_name' => ['Nama pelanggan harus berupa teks.'],
+                    ]);
+                }
+                $trimmedCustomerName = trim($payload['customer_name']);
+                if (mb_strlen($trimmedCustomerName) > 120) {
+                    throw ValidationException::withMessages([
+                        'customer_name' => ['Nama pelanggan maksimal 120 karakter.'],
+                    ]);
+                }
+                $payload['customer_name'] = $trimmedCustomerName !== '' ? $trimmedCustomerName : null;
+            }
+
             $syncOutcome = DB::transaction(function () use (
                 $payload, $actor, $clientUuid, $idempotencyKey, $createdOfflineAt,
                 $device, $tenantId, $branchId

@@ -441,4 +441,115 @@ class Phase5OfflineSyncTest extends TestCase
             ])
             ->assertCreated();
     }
+
+    public function test_uncategorized_product_is_returned_in_initial_delta_pull_and_pos_catalog(): void
+    {
+        $deviceId = 'dev-uncat-' . Str::uuid();
+
+        // Buat produk aktif tanpa kategori (category_id = null)
+        $uncat = Product::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'category_id' => null,
+            'base_unit_id' => $this->pcs->id,
+            'type' => 'standard',
+            'sku' => 'PRD - 02',
+            'name' => 'Indomie',
+            'cost_price' => 2500,
+            'sell_price' => 3500,
+            'track_stock' => true,
+            'is_active' => true,
+        ]);
+        Stock::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'branch_id' => $this->branch->id,
+            'product_id' => $uncat->id,
+            'product_variant_id' => null,
+            'quantity' => 20,
+        ]);
+
+        // 1. Initial /sync/pull memuat produk tanpa kategori beserta tenant_id
+        $initial = $this->actingAs($this->cashier, 'sanctum')
+            ->withHeader('X-Device-ID', $deviceId)
+            ->getJson('/api/v1/sync/pull')
+            ->assertOk()
+            ->assertJsonPath('sync_type', 'full')
+            ->assertJsonCount(2, 'products');
+
+        $initialIds = collect($initial->json('products'))->pluck('id')->all();
+        $this->assertContains($uncat->id, $initialIds);
+        $initialUncat = collect($initial->json('products'))->firstWhere('id', $uncat->id);
+        $this->assertNull($initialUncat['category_id']);
+        $this->assertSame($this->tenant->id, $initialUncat['tenant_id']);
+
+        // 2. Delta /sync/pull setelah stok produk tanpa kategori berubah (dengan timezone +07:00)
+        $this->travel(10)->seconds();
+        $sinceJakarta = now()->setTimezone('Asia/Jakarta')->toIso8601String();
+        $this->travel(1)->seconds();
+
+        Stock::withoutGlobalScopes()
+            ->where('product_id', $uncat->id)
+            ->update(['quantity' => 25, 'updated_at' => now()]);
+
+        $delta = $this->actingAs($this->cashier, 'sanctum')
+            ->withHeader('X-Device-ID', $deviceId)
+            ->getJson('/api/v1/sync/pull?since=' . urlencode($sinceJakarta))
+            ->assertOk()
+            ->assertJsonPath('sync_type', 'delta')
+            ->assertJsonCount(1, 'products')
+            ->assertJsonPath('products.0.id', $uncat->id);
+
+        $this->assertNull($delta->json('products.0.category_id'));
+
+        // 3. GET /api/v1/pos/catalog memuat produk tanpa kategori serta tenant_id pada kategori & metode pembayaran
+        $catalog = $this->actingAs($this->cashier, 'sanctum')
+            ->getJson('/api/v1/pos/catalog')
+            ->assertOk()
+            ->assertJsonCount(2, 'products');
+
+        $this->assertContains($uncat->id, collect($catalog->json('products'))->pluck('id')->all());
+        $this->assertSame($this->tenant->id, $catalog->json('categories.0.tenant_id'));
+        $this->assertSame($this->tenant->id, $catalog->json('payment_methods.0.tenant_id'));
+        $this->assertNotEmpty($catalog->json('server_time'));
+    }
+
+    public function test_product_created_within_same_second_after_initial_pull_is_captured_by_delta_sync(): void
+    {
+        $this->freezeTime();
+        $deviceId = 'dev-samesec-' . Str::uuid();
+
+        $initial = $this->actingAs($this->owner, 'sanctum')
+            ->withHeader('X-Device-ID', $deviceId)
+            ->getJson('/api/v1/sync/pull')
+            ->assertOk()
+            ->assertJsonPath('sync_type', 'full')
+            ->assertJsonCount(1, 'products');
+
+        $serverTime = (string) $initial->json('server_time');
+
+        // Buat produk baru tepat pada detik yang sama dengan server_time initial pull
+        $created = $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/products', [
+                'type' => 'standard',
+                'sku' => 'PRD-SAMESEC',
+                'name' => 'Indomie Goreng',
+                'category_id' => null,
+                'cost_price' => 2500,
+                'sell_price' => 3500,
+                'initial_stock' => 20,
+                'is_active' => true,
+            ])
+            ->assertCreated();
+
+        $newId = (int) $created->json('data.id');
+
+        // Delta pull langsung memakai server_time dari initial pull (bahkan jika offset +07:00)
+        $delta = $this->actingAs($this->owner, 'sanctum')
+            ->withHeader('X-Device-ID', $deviceId)
+            ->getJson('/api/v1/sync/pull?since=' . urlencode($serverTime))
+            ->assertOk()
+            ->assertJsonPath('sync_type', 'delta');
+
+        $deltaIds = collect($delta->json('products'))->pluck('id')->all();
+        $this->assertContains($newId, $deltaIds);
+    }
 }

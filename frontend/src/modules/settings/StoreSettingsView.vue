@@ -24,6 +24,7 @@ import { useAuthStore } from '../../stores/auth';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
 import StatusBadge from '../../components/ui/StatusBadge.vue';
+import { sanitizePhoneEvent, sanitizePhonePasteEvent } from '../../utils/phone';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 import HardwareSettingsView from './HardwareSettingsView.vue';
 
@@ -592,7 +593,17 @@ onBeforeUnmount(() => {
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nomor Telepon / WA</label>
-            <input v-model="form.store.phone" placeholder="0812xxxxxxxx" class="field-input pos-num" />
+            <input
+              v-model="form.store.phone"
+              type="tel"
+              inputmode="numeric"
+              maxlength="13"
+              pattern="[0-9]*"
+              placeholder="081234567890"
+              class="field-input pos-num"
+              @input="form.store.phone = sanitizePhoneEvent($event, 13)"
+              @paste="form.store.phone = sanitizePhonePasteEvent($event, 13)"
+            />
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Zona Waktu</label>
@@ -1013,7 +1024,17 @@ onBeforeUnmount(() => {
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Telepon</label>
-          <input v-model="branchForm.phone" placeholder="021-xxxxxx" class="field-input pos-num" />
+          <input
+            v-model="branchForm.phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="13"
+            pattern="[0-9]*"
+            placeholder="081234567890"
+            class="field-input pos-num"
+            @input="branchForm.phone = sanitizePhoneEvent($event, 13)"
+            @paste="branchForm.phone = sanitizePhonePasteEvent($event, 13)"
+          />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Alamat</label>
@@ -1050,7 +1071,17 @@ onBeforeUnmount(() => {
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">No. HP</label>
-          <input v-model="userForm.phone" placeholder="0812xxxxxxxx" class="field-input pos-num" />
+          <input
+            v-model="userForm.phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="13"
+            pattern="[0-9]*"
+            placeholder="081234567890"
+            class="field-input pos-num"
+            @input="userForm.phone = sanitizePhoneEvent($event, 13)"
+            @paste="userForm.phone = sanitizePhonePasteEvent($event, 13)"
+          />
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>

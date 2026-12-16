@@ -21,6 +21,7 @@ export interface ReceiptPrintableData {
   store?: { name?: string; address?: string | null; phone?: string | null; currency?: string } | null;
   branch?: { name?: string; address?: string | null; phone?: string | null } | null;
   cashier?: { name?: string } | null;
+  customer_name?: string | null;
   customer?: { name?: string } | null;
   receipt_settings?: {
     paper_size?: PaperWidth;
@@ -48,11 +49,12 @@ export interface ReceiptPrintableData {
 
 export interface KitchenTicketPrintableData {
   ticket_number: string;
+  customer_name?: string | null;
   order_type: 'dine_in' | 'takeaway';
   status?: string;
   created_at?: string | null;
   dining_table?: { code?: string; name?: string; area?: string | null } | null;
-  transaction?: { invoice_number?: string; customer?: { name?: string } | null } | null;
+  transaction?: { invoice_number?: string; customer_name?: string | null; customer?: { name?: string } | null } | null;
   notes?: string | null;
   items_snapshot: Array<{
     product_name: string;
@@ -230,8 +232,9 @@ export function buildReceiptBytes(
   if ((receipt.receipt_settings?.show_cashier ?? true) && receipt.cashier?.name) {
     b.keyValueRow('Kasir', receipt.cashier.name);
   }
-  if (receipt.customer?.name) {
-    b.keyValueRow('Pelanggan', receipt.customer.name);
+  const receiptCustomerName = (receipt.customer_name || receipt.customer?.name || '').trim();
+  if (receiptCustomerName) {
+    b.keyValueRow('Pelanggan', receiptCustomerName);
   }
   if (receipt.dining_table?.name) {
     b.keyValueRow('Meja', `${receipt.dining_table.name} (${receipt.order_type === 'takeaway' ? 'Takeaway' : 'Dine-in'})`);
@@ -309,11 +312,17 @@ export function buildKitchenTicketBytes(
   if (ticket.dining_table?.name) {
     b.bold(true).keyValueRow('Meja', `${ticket.dining_table.code || ''} ${ticket.dining_table.name}`.trim()).bold(false);
   }
+  const ticketCustomerName = (
+    ticket.customer_name ||
+    ticket.transaction?.customer_name ||
+    ticket.transaction?.customer?.name ||
+    ''
+  ).trim();
+  if (ticketCustomerName) {
+    b.bold(true).keyValueRow('Pelanggan', ticketCustomerName).bold(false);
+  }
   if (ticket.transaction?.invoice_number) {
     b.keyValueRow('Invoice', ticket.transaction.invoice_number);
-  }
-  if (ticket.transaction?.customer?.name) {
-    b.keyValueRow('Tamu', ticket.transaction.customer.name);
   }
   if (ticket.created_at) {
     b.keyValueRow(

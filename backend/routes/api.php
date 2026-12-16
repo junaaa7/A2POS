@@ -253,6 +253,7 @@ Route::prefix('v1')->group(function () {
         Route::get('/tenants', [TenantManagementController::class, 'index']);
         Route::post('/tenants', [TenantManagementController::class, 'store']);
         Route::patch('/tenants/{tenant}/status', [TenantManagementController::class, 'updateStatus']);
+        Route::delete('/tenants/{tenant}', [TenantManagementController::class, 'destroy']);
 
         Route::get('/plans', [PlanController::class, 'index']);
         Route::post('/plans', [PlanController::class, 'store']);

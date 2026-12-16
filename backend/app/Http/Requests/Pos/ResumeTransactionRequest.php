@@ -19,6 +19,7 @@ class ResumeTransactionRequest extends FormRequest
 
         return [
             'customer_id' => ['nullable', 'integer', Rule::exists('customers', 'id')->where('tenant_id', $tenantId)],
+            'customer_name' => ['nullable', 'string', 'max:120'],
             'order_type' => ['sometimes', Rule::in(['retail', 'dine_in', 'takeaway', 'service'])],
             'dining_table_id' => ['nullable', 'integer', Rule::exists('dining_tables', 'id')->where('tenant_id', $tenantId)],
             'release_table' => ['sometimes', 'boolean'],

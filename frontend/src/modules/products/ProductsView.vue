@@ -14,6 +14,7 @@ import {
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useAuthStore } from '../../stores/auth';
+import { useSyncStore } from '../../stores/sync';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
@@ -21,6 +22,7 @@ import StatusBadge from '../../components/ui/StatusBadge.vue';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 
 const auth = useAuthStore();
+const sync = useSyncStore();
 const toast = useToast();
 
 const products = ref<any[]>([]);
@@ -345,6 +347,7 @@ async function saveProduct() {
 
     toast.success(isEdit ? 'Perubahan produk berhasil disimpan.' : 'Produk baru berhasil ditambahkan.');
     showDrawer.value = false;
+    sync.markCatalogDirty(true);
     await loadProducts(page.value);
   } catch (err: any) {
     errorMsg.value = err.response?.data?.message || 'Gagal menyimpan produk.';
@@ -377,6 +380,7 @@ async function submitVariantMatrix() {
       initial_stock: matrixForm.initial_stock,
     });
     toast.success(data.message || 'Matriks varian berhasil dibuat.');
+    sync.markCatalogDirty(true);
     await loadProducts(page.value);
     const refreshed = products.value.find((p) => p.id === editingProduct.value?.id);
     if (refreshed) {
@@ -398,6 +402,7 @@ async function confirmDelete() {
     await http.delete(`/products/${deleteTarget.value.id}`);
     toast.success(`Produk "${deleteTarget.value.name}" berhasil dihapus.`);
     deleteTarget.value = null;
+    sync.markCatalogDirty(true);
     await loadProducts(page.value);
   } catch (err: any) {
     toast.error(err.response?.data?.message || 'Gagal menghapus produk.');

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { http } from '../services/api/http';
 import { useAuthStore } from './auth';
 import { useSyncStore } from './sync';
@@ -7,7 +7,13 @@ import { generateUuid } from '../services/sync/DeviceIdentity';
 import {
   cacheOnlineCatalogToLocal,
   enqueueOfflineTransaction,
+  isNetworkError,
   loadLocalCatalog,
+  normalizeCategoryRecord,
+  normalizeCustomerRecord,
+  normalizePaymentMethodRecord,
+  normalizeProductRecord,
+  toPlainClone,
 } from '../services/sync/SyncEngine';
 
 export interface PosCategory {
@@ -202,6 +208,7 @@ export interface TransactionRecord {
   created_at: string;
   cashier_id: number;
   customer_id: number | null;
+  customer_name?: string | null;
   cash_session_id?: number | null;
   cashier?: { id: number; name: string; email?: string } | null;
   returns?: Array<{
@@ -285,6 +292,8 @@ export const usePosStore = defineStore('pos', () => {
   const syncStore = useSyncStore();
 
   const catalogFromOfflineCache = ref(false);
+  const loadedTenantId = ref<number | null>(null);
+  const loadedBranchId = ref<number | null>(null);
 
   const categories = ref<PosCategory[]>([]);
   const products = ref<PosProduct[]>([]);
@@ -299,6 +308,7 @@ export const usePosStore = defineStore('pos', () => {
 
   const cart = ref<CartItem[]>([]);
   const selectedCustomerId = ref<number | null>(null);
+  const customerName = ref<string>('');
   const orderType = ref<'retail' | 'dine_in' | 'takeaway' | 'service'>('retail');
   const selectedTableId = ref<number | null>(null);
   const transactionDiscountType = ref<'none' | 'fixed' | 'percent'>('none');
@@ -485,60 +495,194 @@ export const usePosStore = defineStore('pos', () => {
 
   const isPaymentValid = computed(() => paymentValidationError.value === null);
 
-  async function applyLocalCatalogFallback() {
+  function resetCatalogState() {
+    categories.value = [];
+    products.value = [];
+    customers.value = [];
+    paymentMethods.value = [];
+    diningTables.value = [];
+    modifiers.value = [];
+    serviceStaff.value = [];
+    storeInfo.value = null;
+    branchInfo.value = null;
+    storeSettings.value = null;
+    catalogFromOfflineCache.value = false;
+    loadedTenantId.value = null;
+    loadedBranchId.value = null;
+  }
+
+  watch(
+    () => auth.user?.tenant?.id ?? null,
+    (nextTenantId) => {
+      if (loadedTenantId.value !== null && nextTenantId !== loadedTenantId.value) {
+        resetCatalogState();
+      }
+      if (nextTenantId === null) {
+        if (cart.value.length > 0) {
+          cart.value = [];
+        }
+        customerName.value = '';
+      }
+    }
+  );
+
+  watch(selectedCustomerId, (nextId) => {
+    if (nextId !== null) {
+      customerName.value = '';
+    }
+  });
+
+  function resolveSubmittedCustomerName(): string | null {
+    const manual = customerName.value.trim();
+    if (manual) return manual;
+    if (selectedCustomerId.value !== null) {
+      return customers.value.find((c) => c.id === selectedCustomerId.value)?.name ?? null;
+    }
+    return null;
+  }
+
+  async function applyLocalCatalog(markAsOffline: boolean): Promise<number> {
     const tenantId = auth.user?.tenant?.id;
-    if (!tenantId) return;
+    if (!tenantId) return 0;
     const local = await loadLocalCatalog(tenantId);
-    categories.value = local.categories;
-    products.value = local.products;
-    customers.value = local.customers;
-    paymentMethods.value = local.payment_methods;
+    categories.value = local.categories.map((c) => normalizeCategoryRecord(c, tenantId));
+    products.value = local.products.map((p) => normalizeProductRecord(p, tenantId));
+    customers.value = local.customers.map((c) => normalizeCustomerRecord(c, tenantId));
+    paymentMethods.value = local.payment_methods.map((m) => normalizePaymentMethodRecord(m, tenantId));
     storeInfo.value = local.store ?? auth.user?.store ?? null;
     branchInfo.value = local.branch ?? auth.user?.branch ?? null;
     if (local.settings) {
       storeSettings.value = local.settings;
     }
-    catalogFromOfflineCache.value = true;
+    catalogFromOfflineCache.value = markAsOffline;
+    loadedTenantId.value = tenantId;
+    loadedBranchId.value = auth.user?.branch?.id ?? null;
+    return products.value.length;
   }
 
-  async function loadCatalog() {
-    loadingCatalog.value = true;
-    const tenantId = auth.user?.tenant?.id;
+  async function applyLocalCatalogFallback() {
+    await applyLocalCatalog(true);
+  }
+
+  function hasDynamicPosModules(): boolean {
+    const modules = storeSettings.value?.modules ?? auth.user?.settings?.modules;
+    return Boolean(modules?.cafe_restaurant || modules?.service_business);
+  }
+
+  async function fetchOnlinePosCatalog(tenantId: number, branchId: number | null) {
+    const { data } = await http.get('/pos/catalog');
+    const rawCategories = (data.categories ?? []).map((c: any) => normalizeCategoryRecord(c, tenantId));
+    const rawProducts = (data.products ?? []).map((p: PosProduct) => normalizeProductRecord(p, tenantId));
+    const rawCustomers = (data.customers ?? []).map((c: any) => normalizeCustomerRecord(c, tenantId));
+    const rawPaymentMethods = (data.payment_methods ?? []).map((m: PosPaymentMethod) =>
+      normalizePaymentMethodRecord(m, tenantId)
+    );
+    const rawStore = toPlainClone(data.store ?? null);
+    const rawBranch = toPlainClone(data.branch ?? null);
+    const rawSettings = data.settings ? toPlainClone(data.settings) : null;
+    const serverTime: string | null = data.server_time ?? null;
+
+    categories.value = rawCategories;
+    products.value = rawProducts;
+    customers.value = rawCustomers;
+    paymentMethods.value = rawPaymentMethods;
+    diningTables.value = data.dining_tables ?? [];
+    modifiers.value = data.modifiers ?? [];
+    serviceStaff.value = data.service_staff ?? [];
+    storeInfo.value = rawStore;
+    branchInfo.value = rawBranch;
+    if (rawSettings) {
+      storeSettings.value = rawSettings;
+    }
+    catalogFromOfflineCache.value = false;
+    loadedTenantId.value = tenantId;
+    loadedBranchId.value = branchId;
+    syncStore.clearCatalogDirty(serverTime);
+
+    // Simpan salinan plain JS object (bukan Vue Proxy) dalam try/catch terpisah
+    // agar error IndexedDB tidak pernah menimpa balik state server dengan cache lama
     try {
+      await cacheOnlineCatalogToLocal(
+        tenantId,
+        {
+          categories: rawCategories,
+          products: rawProducts,
+          customers: rawCustomers,
+          payment_methods: rawPaymentMethods,
+          store: rawStore,
+          branch: rawBranch,
+          settings: rawSettings ?? (storeSettings.value ? toPlainClone(storeSettings.value) : null),
+          server_time: serverTime,
+        },
+        branchId
+      );
+    } catch {
+      // Abaikan kegagalan cache lokal; state UI tetap memakai data segar dari server
+    }
+  }
+
+  async function loadCatalog(options: { forceFull?: boolean } = {}) {
+    const tenantId = auth.user?.tenant?.id;
+    const branchId = auth.user?.branch?.id ?? null;
+    if (!tenantId) {
+      resetCatalogState();
+      return;
+    }
+
+    if (
+      loadedTenantId.value !== null &&
+      (loadedTenantId.value !== tenantId || loadedBranchId.value !== branchId)
+    ) {
+      resetCatalogState();
+    }
+
+    const shouldForceFull = Boolean(options.forceFull || syncStore.catalogDirty);
+    loadingCatalog.value = true;
+
+    try {
+      // 1. Tampilkan cache IndexedDB terlebih dahulu agar instan (tanpa layar kedip)
+      if (!syncStore.isOnline || products.value.length === 0) {
+        try {
+          const cachedCount = await applyLocalCatalog(!syncStore.isOnline);
+          if (syncStore.isOnline && cachedCount > 0) {
+            catalogFromOfflineCache.value = false;
+          }
+        } catch {
+          // Abaikan error baca IndexedDB bila belum siap
+        }
+      }
+
       if (!syncStore.isOnline) {
-        await applyLocalCatalogFallback();
+        catalogFromOfflineCache.value = true;
         return;
       }
 
-      const { data } = await http.get('/pos/catalog');
-      categories.value = data.categories ?? [];
-      products.value = data.products ?? [];
-      customers.value = data.customers ?? [];
-      paymentMethods.value = data.payment_methods ?? [];
-      diningTables.value = data.dining_tables ?? [];
-      modifiers.value = data.modifiers ?? [];
-      serviceStaff.value = data.service_staff ?? [];
-      storeInfo.value = data.store ?? null;
-      branchInfo.value = data.branch ?? null;
-      if (data.settings) {
-        storeSettings.value = data.settings;
+      // 2. Tarik katalog terbaru dari server
+      if (shouldForceFull) {
+        try {
+          await syncStore.pullCatalog(true);
+          await applyLocalCatalog(false);
+          if (hasDynamicPosModules()) {
+            const { data } = await http.get('/pos/catalog');
+            diningTables.value = data.dining_tables ?? [];
+            modifiers.value = data.modifiers ?? [];
+            serviceStaff.value = data.service_staff ?? [];
+          }
+          return;
+        } catch (pullErr: any) {
+          // Bila error berasal dari IndexedDB lokal (bukan jaringan/HTTP), ambil langsung dari /pos/catalog
+          if (!isNetworkError(pullErr) && !pullErr?.response) {
+            await fetchOnlinePosCatalog(tenantId, branchId);
+            return;
+          }
+          throw pullErr;
+        }
       }
-      catalogFromOfflineCache.value = false;
 
-      if (tenantId) {
-        await cacheOnlineCatalogToLocal(tenantId, {
-          categories: categories.value,
-          products: products.value,
-          customers: customers.value,
-          payment_methods: paymentMethods.value,
-          store: storeInfo.value,
-          branch: branchInfo.value,
-          settings: storeSettings.value,
-        });
-      }
+      await fetchOnlinePosCatalog(tenantId, branchId);
     } catch (err: any) {
-      // Fallback mulus ke IndexedDB saat koneksi terputus
-      if (!err.response && tenantId) {
+      // Fallback ke IndexedDB HANYA saat benar-benar terjadi gangguan jaringan Axios
+      if (isNetworkError(err)) {
         await applyLocalCatalogFallback();
       } else {
         throw err;
@@ -746,6 +890,7 @@ export const usePosStore = defineStore('pos', () => {
   function clearCart() {
     cart.value = [];
     selectedCustomerId.value = null;
+    customerName.value = '';
     orderType.value = auth.user?.settings?.modules?.cafe_restaurant ? 'dine_in' : 'retail';
     selectedTableId.value = null;
     transactionDiscountType.value = 'none';
@@ -810,6 +955,7 @@ export const usePosStore = defineStore('pos', () => {
     resumingTransactionId.value = tx.id;
     resumingInvoiceNumber.value = tx.invoice_number;
     selectedCustomerId.value = tx.customer_id ?? null;
+    customerName.value = !tx.customer_id && tx.customer_name ? tx.customer_name : '';
     orderType.value = tx.order_type ?? 'retail';
     selectedTableId.value = tx.dining_table_id ?? null;
     transactionDiscountType.value = tx.discount_type ?? 'none';
@@ -882,13 +1028,17 @@ export const usePosStore = defineStore('pos', () => {
         order_type: resolvedOrderType,
         dining_table_id: resolvedOrderType === 'dine_in' ? selectedTableId.value : null,
         customer_id: selectedCustomerId.value,
+        customer_name: resolveSubmittedCustomerName(),
         discount_type: transactionDiscountType.value,
         discount_value: transactionDiscountValue.value,
         notes: transactionNotes.value || null,
         items: buildItemsPayload(),
       });
       clearCart();
-      await Promise.all([loadCatalog(), loadHeldTransactions()]);
+      await Promise.all([
+        loadCatalog().catch(() => {}),
+        loadHeldTransactions().catch(() => {}),
+      ]);
       return data.data as TransactionRecord;
     } finally {
       submitting.value = false;
@@ -947,6 +1097,12 @@ export const usePosStore = defineStore('pos', () => {
         created_at: new Date().toISOString(),
         cashier_id: auth.user?.id ?? 0,
         customer_id: selectedCustomerId.value,
+        customer_name:
+          (typeof payload.customer_name === 'string' && payload.customer_name.trim() !== ''
+            ? payload.customer_name.trim()
+            : null) ??
+          selectedCustomer?.name ??
+          null,
         cashier: auth.user ? { id: auth.user.id, name: auth.user.name, email: auth.user.email } : null,
         customer: selectedCustomer
           ? { id: selectedCustomer.id, name: selectedCustomer.name, phone: selectedCustomer.phone }
@@ -1011,6 +1167,7 @@ export const usePosStore = defineStore('pos', () => {
         order_type: resolvedOrderType,
         dining_table_id: resolvedOrderType === 'dine_in' ? selectedTableId.value : null,
         customer_id: selectedCustomerId.value,
+        customer_name: resolveSubmittedCustomerName(),
         discount_type: transactionDiscountType.value,
         discount_value: transactionDiscountValue.value,
         notes: transactionNotes.value || null,
@@ -1031,6 +1188,7 @@ export const usePosStore = defineStore('pos', () => {
         return await saveOfflineCheckout(payload);
       }
 
+      let completed: TransactionRecord;
       try {
         const res = resumingTransactionId.value
           ? await http.post(`/transactions/${resumingTransactionId.value}/resume`, payload, {
@@ -1040,33 +1198,25 @@ export const usePosStore = defineStore('pos', () => {
               headers: { 'Idempotency-Key': idempotencyKey },
             });
 
-        const completed = res.data.data as TransactionRecord;
-        clearCart();
-        await Promise.all([loadCatalog(), loadHeldTransactions()]);
-        return { transaction: completed, offline: false };
+        completed = res.data.data as TransactionRecord;
       } catch (err: any) {
         // Koneksi terputus tiba-tiba saat submit checkout baru -> fallback ke antrean offline
-        if (!err.response && !resumingTransactionId.value) {
+        if (isNetworkError(err) && !resumingTransactionId.value) {
           syncStore.isOnline = false;
           return await saveOfflineCheckout(payload);
         }
         throw err;
       }
+
+      clearCart();
+      await Promise.all([
+        loadCatalog().catch(() => {}),
+        loadHeldTransactions().catch(() => {}),
+      ]);
+      return { transaction: completed, offline: false };
     } finally {
       submitting.value = false;
     }
-  }
-
-  async function quickCreateCustomer(name: string, phone: string): Promise<PosCustomer> {
-    const { data } = await http.post('/customers', {
-      name: name.trim(),
-      phone: phone.trim() || null,
-    });
-    const created = data.data as PosCustomer;
-    customers.value.push(created);
-    customers.value.sort((a, b) => a.name.localeCompare(b.name));
-    selectedCustomerId.value = created.id;
-    return created;
   }
 
   return {
@@ -1086,6 +1236,7 @@ export const usePosStore = defineStore('pos', () => {
     receiptConfig,
     cart,
     selectedCustomerId,
+    customerName,
     transactionDiscountType,
     transactionDiscountValue,
     transactionNotes,
@@ -1116,6 +1267,8 @@ export const usePosStore = defineStore('pos', () => {
     getItemDiscountAmount,
     getItemSubtotal,
     loadCatalog,
+    hydrateCatalogFromLocal: () => applyLocalCatalog(!syncStore.isOnline),
+    resetCatalogState,
     loadHeldTransactions,
     addToCart,
     changeCartItemUnit,
@@ -1134,6 +1287,5 @@ export const usePosStore = defineStore('pos', () => {
     holdTransaction,
     deleteHeldTransaction,
     checkout,
-    quickCreateCustomer,
   };
 });

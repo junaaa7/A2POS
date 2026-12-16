@@ -10,12 +10,14 @@ import {
   RefreshCw,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
+import { useSyncStore } from '../../stores/sync';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
 import StatusBadge from '../../components/ui/StatusBadge.vue';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
 
+const sync = useSyncStore();
 const toast = useToast();
 
 const tab = ref<'stocks' | 'movements' | 'opname'>('stocks');
@@ -180,6 +182,7 @@ async function submitMovement() {
     });
     toast.success('Mutasi stok berhasil dicatat.');
     showMoveDrawer.value = false;
+    sync.markCatalogDirty(true);
     await loadAll(1);
   } catch (err: any) {
     moveError.value = err.response?.data?.message || 'Gagal mencatat mutasi stok.';
@@ -208,6 +211,7 @@ async function submitOpname() {
     });
     toast.success(`Stock opname selesai untuk ${opnameChangedItems.value.length} item.`);
     opnameNotes.value = '';
+    sync.markCatalogDirty(true);
     await loadAll(1);
   } catch (err: any) {
     toast.error(err.response?.data?.message || 'Gagal memfinalisasi stock opname.');
