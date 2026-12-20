@@ -16,6 +16,7 @@ import AppButton from '../../components/ui/AppButton.vue';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
 import StatusBadge from '../../components/ui/StatusBadge.vue';
 import SlideOverDrawer from '../../components/ui/SlideOverDrawer.vue';
+import StockOpnameTab from './StockOpnameTab.vue';
 
 const sync = useSyncStore();
 const toast = useToast();
@@ -28,7 +29,6 @@ const movementsLastPage = ref(1);
 const movementsTotal = ref(0);
 const products = ref<any[]>([]);
 const branches = ref<any[]>([]);
-const opnameHistory = ref<any[]>([]);
 
 const loading = ref(false);
 const searchStock = ref('');
@@ -46,11 +46,6 @@ const moveForm = reactive({
   to_branch_id: '' as string | number,
   notes: '',
 });
-
-// Stock Opname state (table keyed by stock row id)
-const opnameInputs = reactive<Record<number, { physical_qty: number | ''; notes: string }>>({});
-const opnameNotes = ref('');
-const opnameSaving = ref(false);
 
 const selectedProductForMove = computed(() =>
   products.value.find((p) => Number(p.id) === Number(moveForm.product_id))
@@ -82,27 +77,6 @@ const filteredStocks = computed(() => {
   });
 });
 
-const opnameChangedItems = computed(() => {
-  return stocks.value
-    .map((s) => {
-      const entry = opnameInputs[s.id];
-      if (!entry || entry.physical_qty === '' || entry.physical_qty === null) return null;
-      const sys = Number(s.quantity || 0);
-      const phys = Number(entry.physical_qty);
-      const diff = Number((phys - sys).toFixed(4));
-      return {
-        stock_id: s.id,
-        product_id: s.product_id,
-        product_variant_id: s.product_variant_id || null,
-        system_qty: sys,
-        physical_qty: phys,
-        diff,
-        notes: entry.notes || undefined,
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null && item.diff !== 0);
-});
-
 const actionMeta: Record<string, { title: string; subtitle: string; btnLabel: string }> = {
   in: { title: 'Catat Stok Masuk', subtitle: 'Tambah stok barang ke cabang aktif', btnLabel: 'Simpan Stok Masuk' },
   out: { title: 'Catat Stok Keluar', subtitle: 'Kurangi stok karena rusak, dipakai internal, atau hilang', btnLabel: 'Simpan Stok Keluar' },
@@ -124,12 +98,11 @@ const formatDateTime = (val?: string | null) => {
 async function loadAll(mPage = 1) {
   loading.value = true;
   try {
-    const [s, m, p, b, op] = await Promise.all([
+    const [s, m, p, b] = await Promise.all([
       http.get('/inventory/stocks'),
       http.get('/inventory/movements', { params: { page: mPage } }),
       http.get('/products', { params: { per_page: 200 } }),
       http.get('/branches').catch(() => ({ data: { data: [] } })),
-      http.get('/inventory/stock-opnames').catch(() => ({ data: { data: [] } })),
     ]);
     stocks.value = s.data.data ?? [];
     movements.value = m.data.data ?? [];
@@ -138,20 +111,16 @@ async function loadAll(mPage = 1) {
     movementsTotal.value = m.data.total ?? movements.value.length;
     products.value = (p.data.data ?? []).filter((item: any) => item.track_stock);
     branches.value = b.data.data ?? [];
-    opnameHistory.value = op.data.data ?? [];
-
-    // Initialize opname inputs with current system quantity
-    for (const row of stocks.value) {
-      opnameInputs[row.id] = {
-        physical_qty: Number(row.quantity || 0),
-        notes: '',
-      };
-    }
   } catch {
     toast.error('Gagal memuat data inventori.');
   } finally {
     loading.value = false;
   }
+}
+
+async function handleOpnameStockApplied() {
+  sync.markCatalogDirty(true);
+  await loadAll(1);
 }
 
 function openQuickMove(
@@ -189,34 +158,6 @@ async function submitMovement() {
     toast.error(moveError.value);
   } finally {
     moveSaving.value = false;
-  }
-}
-
-async function submitOpname() {
-  if (opnameChangedItems.value.length === 0) {
-    toast.warning('Belum ada perubahan jumlah fisik dibanding stok sistem.');
-    return;
-  }
-  opnameSaving.value = true;
-  try {
-    await http.post('/inventory/stock-opnames', {
-      finalize: true,
-      notes: opnameNotes.value || 'Stock opname berkala',
-      items: opnameChangedItems.value.map((i) => ({
-        product_id: i.product_id,
-        product_variant_id: i.product_variant_id,
-        physical_qty: i.physical_qty,
-        notes: i.notes,
-      })),
-    });
-    toast.success(`Stock opname selesai untuk ${opnameChangedItems.value.length} item.`);
-    opnameNotes.value = '';
-    sync.markCatalogDirty(true);
-    await loadAll(1);
-  } catch (err: any) {
-    toast.error(err.response?.data?.message || 'Gagal memfinalisasi stock opname.');
-  } finally {
-    opnameSaving.value = false;
   }
 }
 
@@ -468,121 +409,8 @@ onMounted(() => loadAll(1));
       </table>
     </DataTableShell>
 
-    <!-- TAB 3: Stock Opname -->
-    <div v-else class="space-y-5">
-      <div class="card-surface overflow-hidden">
-        <div class="p-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div>
-            <h3 class="text-sm font-bold text-slate-900">Hitung Fisik Stok (Stock Opname)</h3>
-            <p class="text-xs text-slate-500 mt-0.5">
-              Ubah kolom <strong>Qty Fisik</strong> pada item yang berbeda. Selisih dihitung otomatis dan disesuaikan saat finalisasi.
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2.5">
-            <input
-              v-model="opnameNotes"
-              placeholder="Catatan sesi opname (opsional)"
-              class="field-input h-10 w-56 text-xs"
-            />
-            <AppButton
-              variant="primary"
-              size="md"
-              :loading="opnameSaving"
-              :disabled="opnameChangedItems.length === 0"
-              @click="submitOpname"
-            >
-              <ClipboardCheck class="w-4 h-4" />
-              Finalisasi ({{ opnameChangedItems.length }} Selisih)
-            </AppButton>
-          </div>
-        </div>
-
-        <div class="overflow-x-auto">
-          <table class="w-full text-sm text-left">
-            <thead class="bg-slate-50/80 text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200/80">
-              <tr>
-                <th class="px-4 py-3 font-semibold">Produk / Varian</th>
-                <th class="px-4 py-3 font-semibold text-right">Stok Sistem</th>
-                <th class="px-4 py-3 font-semibold text-right w-36">Qty Fisik</th>
-                <th class="px-4 py-3 font-semibold text-right">Selisih</th>
-                <th class="px-4 py-3 font-semibold">Catatan Item</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100">
-              <tr
-                v-for="s in stocks"
-                :key="s.id"
-                :class="
-                  opnameInputs[s.id] && Number(opnameInputs[s.id].physical_qty) !== Number(s.quantity)
-                    ? 'bg-indigo-50/40'
-                    : 'hover:bg-slate-50/70'
-                "
-              >
-                <td class="px-4 py-2.5">
-                  <p class="font-semibold text-slate-900">{{ s.product?.name }}</p>
-                  <p class="text-xs text-slate-500 font-mono">
-                    {{ s.variant?.sku ?? s.product?.sku }}
-                    <span v-if="s.variant" class="font-sans text-indigo-600"> • {{ s.variant.name }}</span>
-                  </p>
-                </td>
-                <td class="px-4 py-2.5 text-right font-semibold text-slate-700 pos-num">
-                  {{ Number(s.quantity) }} {{ s.product?.base_unit?.short_name }}
-                </td>
-                <td class="px-4 py-2.5 text-right">
-                  <input
-                    v-if="opnameInputs[s.id]"
-                    v-model.number="opnameInputs[s.id].physical_qty"
-                    type="number"
-                    min="0"
-                    step="any"
-                    class="field-input h-9 text-right pos-num w-28 ml-auto"
-                  />
-                </td>
-                <td class="px-4 py-2.5 text-right pos-num font-bold">
-                  <template v-if="opnameInputs[s.id]">
-                    <span
-                      v-if="Number(opnameInputs[s.id].physical_qty) - Number(s.quantity) > 0"
-                      class="text-green-600"
-                    >
-                      +{{ Number((Number(opnameInputs[s.id].physical_qty) - Number(s.quantity)).toFixed(2)) }}
-                    </span>
-                    <span
-                      v-else-if="Number(opnameInputs[s.id].physical_qty) - Number(s.quantity) < 0"
-                      class="text-red-600"
-                    >
-                      {{ Number((Number(opnameInputs[s.id].physical_qty) - Number(s.quantity)).toFixed(2)) }}
-                    </span>
-                    <span v-else class="text-slate-400 font-normal">0</span>
-                  </template>
-                </td>
-                <td class="px-4 py-2.5">
-                  <input
-                    v-if="opnameInputs[s.id]"
-                    v-model="opnameInputs[s.id].notes"
-                    placeholder="Alasan selisih..."
-                    class="field-input h-9 text-xs"
-                  />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Riwayat Opname Terbaru -->
-      <div v-if="opnameHistory.length > 0" class="card-surface p-5 space-y-3">
-        <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Riwayat Stock Opname Terbaru</h4>
-        <div class="divide-y divide-slate-100">
-          <div v-for="op in opnameHistory.slice(0, 6)" :key="op.id" class="py-2.5 flex items-center justify-between gap-3 text-xs">
-            <div>
-              <p class="font-semibold text-slate-800">{{ op.reference_number || `OPN-${op.id}` }} — {{ op.notes || 'Opname rutin' }}</p>
-              <p class="text-slate-500 mt-0.5">{{ formatDateTime(op.created_at) }} • {{ op.items?.length ?? 0 }} item diperiksa</p>
-            </div>
-            <StatusBadge :status="op.status === 'finalized' ? 'completed' : 'draft'" :label="op.status === 'finalized' ? 'Final' : op.status" />
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- TAB 3: Stock Opname (Production Workflow) -->
+    <StockOpnameTab v-else @stock-applied="handleOpnameStockApplied" />
 
     <!-- Slide-Over Drawer Mutasi Stok -->
     <SlideOverDrawer

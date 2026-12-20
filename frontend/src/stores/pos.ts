@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { http } from '../services/api/http';
 import { useAuthStore } from './auth';
+import { useCashSessionStore } from './cashSession';
 import { useSyncStore } from './sync';
 import { generateUuid } from '../services/sync/DeviceIdentity';
 import {
@@ -289,6 +290,7 @@ const round2 = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
 
 export const usePosStore = defineStore('pos', () => {
   const auth = useAuthStore();
+  const cashSession = useCashSessionStore();
   const syncStore = useSyncStore();
 
   const catalogFromOfflineCache = ref(false);
@@ -1166,6 +1168,7 @@ export const usePosStore = defineStore('pos', () => {
         status: 'completed',
         order_type: resolvedOrderType,
         dining_table_id: resolvedOrderType === 'dine_in' ? selectedTableId.value : null,
+        cash_session_id: cashSession.activeSessionId ?? undefined,
         customer_id: selectedCustomerId.value,
         customer_name: resolveSubmittedCustomerName(),
         discount_type: transactionDiscountType.value,

@@ -18,6 +18,8 @@ import {
   KeyRound,
   Upload,
   Trash2,
+  QrCode,
+  ShieldCheck,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
 import { useAuthStore } from '../../stores/auth';
@@ -65,6 +67,11 @@ const form = reactive({
     timezone: 'Asia/Jakarta',
     logo_path: null as string | null,
     logo_url: null as string | null,
+    self_order_qris_enabled: false,
+    qris_image_path: null as string | null,
+    qris_image_url: null as string | null,
+    qris_merchant_name: '',
+    qris_instructions: '',
   },
   settings: {
     tax: { enabled: false, rate_percent: 11, inclusive: false, label: 'PPN' },
@@ -81,7 +88,16 @@ const logoLocalPreview = ref<string | null>(null);
 const logoPreviewError = ref(false);
 const showDeleteLogoConfirm = ref(false);
 
+// Store Static QRIS Upload & Delete state
+const qrisInputRef = ref<HTMLInputElement | null>(null);
+const qrisUploading = ref(false);
+const qrisDeleting = ref(false);
+const qrisLocalPreview = ref<string | null>(null);
+const qrisPreviewError = ref(false);
+const showDeleteQrisConfirm = ref(false);
+
 const displayedLogoUrl = computed(() => logoLocalPreview.value || form.store.logo_url || null);
+const displayedQrisUrl = computed(() => qrisLocalPreview.value || form.store.qris_image_url || null);
 
 const storeInitials = computed(() => {
   const name = (form.store.name || auth.user?.store?.name || 'TK').trim();
@@ -167,6 +183,80 @@ async function confirmDeleteLogo() {
   }
 }
 
+function clearLocalQrisPreview() {
+  if (qrisLocalPreview.value) {
+    URL.revokeObjectURL(qrisLocalPreview.value);
+    qrisLocalPreview.value = null;
+  }
+}
+
+function triggerQrisPicker() {
+  if (!canUpdateSettings.value || qrisUploading.value) return;
+  qrisInputRef.value?.click();
+}
+
+async function handleQrisSelected(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+  if (!allowedTypes.includes(file.type)) {
+    toast.error('Format gambar QRIS harus PNG, JPG, atau WEBP.');
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    toast.error('Ukuran file gambar QRIS maksimal 2 MB.');
+    return;
+  }
+
+  clearLocalQrisPreview();
+  qrisPreviewError.value = false;
+  qrisLocalPreview.value = URL.createObjectURL(file);
+  qrisUploading.value = true;
+
+  try {
+    const fd = new FormData();
+    fd.append('qris_image', file);
+    const { data } = await http.post('/store/qris', fd);
+    if (data?.store) {
+      form.store.qris_image_path = data.store.qris_image_path ?? null;
+      form.store.qris_image_url = data.store.qris_image_url ?? null;
+    }
+    clearLocalQrisPreview();
+    await auth.fetchMe();
+    toast.success('Gambar QRIS statis berhasil diunggah.');
+  } catch (err: any) {
+    clearLocalQrisPreview();
+    const errors = err.response?.data?.errors;
+    const first = errors ? Object.values(errors).flat()[0] : null;
+    toast.error(String(first || err.response?.data?.message || 'Gagal mengunggah gambar QRIS.'));
+  } finally {
+    qrisUploading.value = false;
+  }
+}
+
+async function confirmDeleteQris() {
+  if (!canUpdateSettings.value || qrisDeleting.value) return;
+  qrisDeleting.value = true;
+  try {
+    await http.delete('/store/qris');
+    clearLocalQrisPreview();
+    form.store.qris_image_path = null;
+    form.store.qris_image_url = null;
+    form.store.self_order_qris_enabled = false;
+    qrisPreviewError.value = false;
+    showDeleteQrisConfirm.value = false;
+    await auth.fetchMe();
+    toast.success('Gambar QRIS statis dihapus dan pembayaran QRIS Self-Order dinonaktifkan.');
+  } catch (err: any) {
+    toast.error(err.response?.data?.message || 'Gagal menghapus gambar QRIS.');
+  } finally {
+    qrisDeleting.value = false;
+  }
+}
+
 const businessPresets = [
   {
     key: 'fashion',
@@ -249,7 +339,12 @@ async function loadSettings() {
   loading.value = true;
   try {
     const { data } = await http.get('/settings/store');
-    Object.assign(form.store, data.store);
+    Object.assign(form.store, {
+      ...data.store,
+      self_order_qris_enabled: Boolean(data.store?.self_order_qris_enabled),
+      qris_merchant_name: data.store?.qris_merchant_name ?? '',
+      qris_instructions: data.store?.qris_instructions ?? '',
+    });
     Object.assign(form.settings.tax, data.settings.tax);
     Object.assign(form.settings.receipt, data.settings.receipt);
     Object.assign(form.settings.modules, data.settings.modules);
@@ -442,6 +537,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   clearLocalLogoPreview();
+  clearLocalQrisPreview();
 });
 </script>
 
@@ -616,6 +712,165 @@ onBeforeUnmount(() => {
           <div class="md:col-span-2">
             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Alamat Lengkap</label>
             <textarea v-model="form.store.address" rows="3" placeholder="Alamat toko yang dicetak di struk..." class="field-input" />
+          </div>
+        </div>
+
+        <!-- Section QRIS Statis (Self-Order Meja) -->
+        <div class="pt-4 border-t border-slate-100 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <QrCode class="w-4 h-4 text-indigo-600" />
+                <span>QRIS Statis (Self-Order Meja)</span>
+              </h3>
+              <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Izinkan pelanggan membayar pesanan QR meja via QRIS statis toko lalu mengunggah bukti transfer untuk diverifikasi manual oleh kasir sebelum masuk ke Dapur (KDS).
+              </p>
+            </div>
+            <StatusBadge
+              :status="form.store.self_order_qris_enabled && form.store.qris_image_url ? 'active' : 'inactive'"
+              :label="form.store.self_order_qris_enabled && form.store.qris_image_url ? 'QRIS Aktif' : 'QRIS Nonaktif'"
+            />
+          </div>
+
+          <div class="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-4">
+            <label
+              class="flex items-start sm:items-center justify-between gap-3 p-3.5 rounded-xl border bg-white transition-colors"
+              :class="
+                form.store.qris_image_url
+                  ? 'border-indigo-200 cursor-pointer'
+                  : 'border-slate-200 opacity-75 cursor-not-allowed'
+              "
+            >
+              <div class="min-w-0">
+                <p class="text-xs font-bold text-slate-900">Aktifkan Pembayaran QRIS pada Menu Meja Pelanggan</p>
+                <p class="text-[11px] text-slate-500 mt-0.5">
+                  {{
+                    form.store.qris_image_url
+                      ? 'Aktifkan agar pelanggan dapat melakukan pemesanan mandiri via QR meja dengan pembayaran QRIS.'
+                      : 'Unggah gambar QRIS toko terlebih dahulu sebelum mengaktifkan opsi ini.'
+                  }}
+                </p>
+              </div>
+              <input
+                v-model="form.store.self_order_qris_enabled"
+                type="checkbox"
+                :disabled="!canUpdateSettings || !form.store.qris_image_url"
+                class="w-4 h-4 accent-indigo-600 rounded shrink-0 mt-0.5 sm:mt-0"
+              />
+            </label>
+
+            <div class="flex flex-col sm:flex-row sm:items-start gap-4">
+              <div class="w-36 h-36 rounded-2xl border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0 shadow-2xs p-2">
+                <img
+                  v-if="displayedQrisUrl && !qrisPreviewError"
+                  :src="displayedQrisUrl"
+                  alt="QRIS Statis Toko"
+                  class="w-full h-full object-contain"
+                  @error="qrisPreviewError = true"
+                />
+                <div v-else class="text-center space-y-1.5 text-slate-400">
+                  <QrCode class="w-8 h-8 mx-auto text-slate-300" />
+                  <p class="text-[10px] font-semibold">Belum ada QRIS</p>
+                </div>
+              </div>
+
+              <div class="flex-1 min-w-0 space-y-3">
+                <div>
+                  <h4 class="text-xs font-bold text-slate-800">Gambar QRIS Statis Toko</h4>
+                  <p class="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Format PNG, JPG, atau WEBP (maks. 2 MB). Pastikan gambar QRIS tajam dan terbaca jelas agar mudah di-scan pelanggan dari galeri HP.
+                  </p>
+                </div>
+
+                <div v-if="canUpdateSettings" class="flex flex-wrap items-center gap-2">
+                  <input
+                    ref="qrisInputRef"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    class="hidden"
+                    @change="handleQrisSelected"
+                  />
+                  <AppButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    :loading="qrisUploading"
+                    @click="triggerQrisPicker"
+                  >
+                    <Upload class="w-3.5 h-3.5" />
+                    <span>{{ form.store.qris_image_url ? 'Ganti Gambar QRIS' : 'Unggah Gambar QRIS' }}</span>
+                  </AppButton>
+
+                  <template v-if="form.store.qris_image_url">
+                    <AppButton
+                      v-if="!showDeleteQrisConfirm"
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      class="text-red-600 hover:bg-red-50 hover:text-red-700"
+                      @click="showDeleteQrisConfirm = true"
+                    >
+                      <Trash2 class="w-3.5 h-3.5" />
+                      <span>Hapus QRIS</span>
+                    </AppButton>
+                    <div
+                      v-else
+                      class="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-red-50 border border-red-200 text-xs"
+                    >
+                      <span class="font-medium text-red-700">Hapus gambar QRIS?</span>
+                      <AppButton
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        :loading="qrisDeleting"
+                        @click="confirmDeleteQris"
+                      >
+                        Ya, Hapus
+                      </AppButton>
+                      <button
+                        type="button"
+                        class="text-xs font-semibold text-slate-500 hover:text-slate-700 px-1 cursor-pointer"
+                        @click="showDeleteQrisConfirm = false"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  </template>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 pt-1">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Nama Merchant pada QRIS</label>
+                    <input
+                      v-model="form.store.qris_merchant_name"
+                      :disabled="!canUpdateSettings"
+                      maxlength="150"
+                      placeholder="Contoh: Kopi Nusantara / PT Nusantara Jaya"
+                      class="field-input bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Instruksi Pembayaran untuk Pelanggan (Opsional)</label>
+                    <textarea
+                      v-model="form.store.qris_instructions"
+                      :disabled="!canUpdateSettings"
+                      rows="2"
+                      maxlength="1000"
+                      placeholder="Contoh: Transfer sesuai total pesanan lalu unggah tangkapan layar bukti bayar agar pesanan langsung diproses dapur."
+                      class="field-input bg-white"
+                    />
+                  </div>
+                </div>
+
+                <p class="text-[11px] text-indigo-700 bg-indigo-50/80 border border-indigo-100 rounded-xl px-3 py-2 flex items-start gap-2">
+                  <ShieldCheck class="w-3.5 h-3.5 shrink-0 mt-0.5 text-indigo-600" />
+                  <span>
+                    Pesanan QRIS yang belum diverifikasi kasir tidak akan masuk ke layar Dapur (KDS) hingga kasir menekan <strong>Konfirmasi Lunas</strong>. Jangan lupa klik <strong>Simpan Profil Toko</strong> setelah mengubah toggle atau teks di atas.
+                  </span>
+                </p>
+              </div>
+            </div>
           </div>
         </div>
 

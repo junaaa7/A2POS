@@ -18,8 +18,10 @@ import {
   ShieldCheck,
   Banknote,
   Layers,
+  ShoppingCart,
 } from 'lucide-vue-next';
 import { http } from '../../services/api/http';
+import { useCashSessionStore } from '../../stores/cashSession';
 import { useToast } from '../../composables/useToast';
 import AppButton from '../../components/ui/AppButton.vue';
 import DataTableShell from '../../components/ui/DataTableShell.vue';
@@ -87,18 +89,45 @@ const emptySummary = (): ShiftSummary => ({
 });
 
 const toast = useToast();
+const cashSessionStore = useCashSessionStore();
 
 const loading = ref(true);
 const activeSession = ref<any>(null);
 const sessions = ref<any[]>([]);
 const pagination = reactive({ current_page: 1, last_page: 1, total: 0 });
 
+const openQuickPresets = [200000, 300000, 500000, 1000000];
 const openForm = reactive({
-  opening_cash: 0,
+  opening_cash_digits: '',
   notes: '',
   submitting: false,
   error: '',
 });
+
+const parsedOpeningCash = computed(() => {
+  const digits = openForm.opening_cash_digits.replace(/\D/g, '');
+  return digits ? Number(digits) : 0;
+});
+
+const formattedOpeningCash = computed(() => {
+  if (!openForm.opening_cash_digits) return '';
+  const num = parsedOpeningCash.value;
+  if (!Number.isFinite(num) || num <= 0) return '';
+  return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(num);
+});
+
+function handleOpeningCashInput(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const digits = input.value.replace(/\D/g, '').slice(0, 12);
+  openForm.opening_cash_digits = digits.replace(/^0+/, '');
+  openForm.error = '';
+  input.value = formattedOpeningCash.value;
+}
+
+function selectOpeningPreset(amount: number) {
+  openForm.opening_cash_digits = String(amount);
+  openForm.error = '';
+}
 
 const moveForm = reactive({
   type: 'cash_in' as 'cash_in' | 'cash_out',
@@ -213,6 +242,7 @@ async function loadAll(page = 1) {
       http.get('/cash-sessions', { params: { page, per_page: 15 } }),
     ]);
     activeSession.value = activeRes.data.data;
+    cashSessionStore.setActiveSession(activeSession.value ?? null);
     sessions.value = listRes.data.data ?? [];
     pagination.current_page = listRes.data.current_page ?? 1;
     pagination.last_page = listRes.data.last_page ?? 1;
@@ -226,18 +256,21 @@ async function loadAll(page = 1) {
 
 async function handleOpenShift() {
   openForm.error = '';
+  if (parsedOpeningCash.value <= 0) {
+    openForm.error = 'Modal awal laci kasir wajib diisi dan harus lebih dari Rp 0.';
+    return;
+  }
   openForm.submitting = true;
   try {
-    await http.post('/cash-sessions/open', {
-      opening_cash: Number(openForm.opening_cash) || 0,
-      notes: openForm.notes.trim() || null,
-    });
-    openForm.opening_cash = 0;
+    const opened = await cashSessionStore.openShift(parsedOpeningCash.value, openForm.notes);
+    openForm.opening_cash_digits = '';
     openForm.notes = '';
-    toast.success('Shift kasir dibuka. Transaksi tunai otomatis tercatat di shift ini.');
+    toast.success(`Shift ${opened.session_number} dibuka. Silakan lanjut melayani pembeli di Kasir (POS).`);
     await loadAll(1);
   } catch (err: any) {
-    openForm.error = err.response?.data?.message || 'Gagal membuka shift kasir.';
+    const errors = err.response?.data?.errors;
+    const firstErr = errors ? Object.values(errors).flat()[0] : null;
+    openForm.error = String(firstErr || err.response?.data?.message || 'Gagal membuka shift kasir.');
     toast.error(openForm.error);
   } finally {
     openForm.submitting = false;
@@ -287,6 +320,7 @@ async function handleCloseShift() {
       notes: closeForm.notes.trim() || null,
     });
     showCloseModal.value = false;
+    cashSessionStore.clearActiveSession();
     toast.success(`Shift ${data.data.session_number} ditutup. Selisih kas: ${formatIDR(data.data.variance)}.`);
     await loadAll(1);
   } catch (err: any) {
@@ -329,29 +363,60 @@ onMounted(() => loadAll(1));
           {{ openForm.error }}
         </div>
 
-        <form @submit.prevent="handleOpenShift" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1.5">Modal Awal Laci (Rp) *</label>
-            <input
-              v-model.number="openForm.opening_cash"
-              type="number"
-              min="0"
-              step="1"
-              required
-              class="field-input font-bold pos-num"
-            />
+        <form @submit.prevent="handleOpenShift" class="space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Modal Awal Laci (Rp) *</label>
+              <div class="relative">
+                <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none z-10">
+                  Rp
+                </span>
+                <input
+                  :value="formattedOpeningCash"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  placeholder="Contoh: 500.000"
+                  required
+                  class="field-input pl-11 pr-4 font-bold pos-num"
+                  @input="handleOpeningCashInput"
+                />
+              </div>
+              <div class="flex flex-wrap gap-1.5 mt-2">
+                <button
+                  v-for="preset in openQuickPresets"
+                  :key="preset"
+                  type="button"
+                  @click="selectOpeningPreset(preset)"
+                  class="px-2.5 py-1 rounded-lg text-[11px] font-bold pos-num border transition-colors cursor-pointer"
+                  :class="
+                    parsedOpeningCash === preset
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'
+                  "
+                >
+                  {{ formatIDR(preset) }}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Catatan Shift (Opsional)</label>
+              <input
+                v-model="openForm.notes"
+                type="text"
+                placeholder="Mis. Shift Pagi / Kasir 1"
+                class="field-input"
+              />
+            </div>
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1.5">Catatan Shift (Opsional)</label>
-            <input
-              v-model="openForm.notes"
-              type="text"
-              placeholder="Mis. Shift Pagi / Kasir 1"
-              class="field-input"
-            />
-          </div>
-          <div class="sm:col-span-2 pt-1">
-            <AppButton type="submit" variant="primary" size="lg" :loading="openForm.submitting">
+          <div class="pt-1">
+            <AppButton
+              type="submit"
+              variant="primary"
+              size="lg"
+              :loading="openForm.submitting"
+              :disabled="parsedOpeningCash <= 0 || openForm.submitting"
+            >
               <PlayCircle class="w-4 h-4" /> Buka Shift Kasir Sekarang
             </AppButton>
           </div>
@@ -381,7 +446,13 @@ onMounted(() => loadAll(1));
             </div>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <RouterLink
+              to="/pos"
+              class="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-[0.98]"
+            >
+              <ShoppingCart class="w-4 h-4" /> Lanjut ke Kasir (POS)
+            </RouterLink>
             <button
               type="button"
               @click="loadAll(pagination.current_page)"

@@ -29,6 +29,11 @@ export interface UserSession {
     phone?: string;
     logo_path?: string | null;
     logo_url?: string | null;
+    self_order_qris_enabled?: boolean;
+    qris_image_path?: string | null;
+    qris_image_url?: string | null;
+    qris_merchant_name?: string | null;
+    qris_instructions?: string | null;
   } | null;
   branch: { id: number; code: string; name: string; is_main: boolean } | null;
   settings: {
@@ -96,6 +101,7 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem('a2pos_token');
     localStorage.removeItem('a2pos_branch_id');
     localStorage.removeItem(USER_CACHE_KEY);
+    localStorage.removeItem('a2pos_active_cash_session');
   }
 
   function applySession(newToken: string, newUser: UserSession, preferredBranchId?: number | null) {
@@ -237,6 +243,70 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function requestRegisterOtp(payload: {
+    owner_name: string;
+    email: string;
+    password: string;
+    password_confirmation: string;
+    phone?: string;
+    store_name: string;
+    business_type: string;
+    address?: string;
+  }): Promise<{
+    message: string;
+    email: string;
+    masked_email: string;
+    expires_in_seconds: number;
+    resend_cooldown_seconds: number;
+  }> {
+    loading.value = true;
+    try {
+      const fingerprint = await getDeviceFingerprint();
+      const { data } = await http.post('/auth/register/request-otp', {
+        ...payload,
+        device_fingerprint: fingerprint,
+        device_name: getReadableDeviceName(),
+      });
+      return data;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function resendRegisterOtp(email: string): Promise<{
+    message: string;
+    email: string;
+    masked_email: string;
+    expires_in_seconds: number;
+    resend_cooldown_seconds: number;
+  }> {
+    const { data } = await http.post('/auth/register/resend-otp', { email });
+    return data;
+  }
+
+  async function verifyRegisterOtp(email: string, otp: string) {
+    loading.value = true;
+    try {
+      const fingerprint = await getDeviceFingerprint();
+      const { data } = await http.post('/auth/register/verify-otp', {
+        email,
+        otp,
+        device_fingerprint: fingerprint,
+        device_name: getReadableDeviceName(),
+      });
+      applySession(data.token, data.user);
+      await clearLocalCatalogCache();
+      const signedToken = data.license_token || data.signed_token;
+      if (signedToken) {
+        const licenseStore = useLicenseStore();
+        await licenseStore.applySignedToken(signedToken, data.user?.license, data.license_payload);
+      }
+      await refreshTerminalRoster();
+    } finally {
+      loading.value = false;
+    }
+  }
+
   async function fetchMe() {
     if (!token.value) return;
     try {
@@ -289,6 +359,9 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     loginWithPin,
     register,
+    requestRegisterOtp,
+    resendRegisterOtp,
+    verifyRegisterOtp,
     fetchMe,
     logout,
     lockTerminal,

@@ -34,6 +34,7 @@ import {
   Percent,
   LockKeyhole,
   AlertTriangle,
+  ShieldCheck,
 } from 'lucide-vue-next';
 import {
   usePosStore,
@@ -45,6 +46,7 @@ import {
   type TransactionRecord,
 } from '../../stores/pos';
 import { useAuthStore } from '../../stores/auth';
+import { isCashSessionRequiredError, useCashSessionStore } from '../../stores/cashSession';
 import { useSyncStore } from '../../stores/sync';
 import { useLicenseStore } from '../../stores/license';
 import { useToast } from '../../composables/useToast';
@@ -54,9 +56,12 @@ import { kickCashDrawer, loadHardwareConfig, printReceipt } from '../../services
 import CameraScannerModal from '../../components/hardware/CameraScannerModal.vue';
 import ReceiptPrintModal from './ReceiptPrintModal.vue';
 import AppButton from '../../components/ui/AppButton.vue';
+import OpenShiftModal from '../../components/finance/OpenShiftModal.vue';
+import QrisPaymentVerificationDrawer from '../cafe/QrisPaymentVerificationDrawer.vue';
 
 const pos = usePosStore();
 const auth = useAuthStore();
+const cashSession = useCashSessionStore();
 const sync = useSyncStore();
 const license = useLicenseStore();
 const toast = useToast();
@@ -65,7 +70,13 @@ const router = useRouter();
 
 const apiOrigin = (import.meta.env.VITE_API_ORIGIN || 'http://localhost:8000').replace(/\/$/, '');
 
-const activeShift = ref<{ id: number; session_number: string; expected_cash: string | number } | null>(null);
+const shiftRequiredReason = ref('');
+const activeShift = computed(() => cashSession.activeSession);
+const requiresShiftGuard = computed(() => auth.can('cash_sessions.manage') && !license.isReadOnlyMode);
+const isShiftLocked = computed(() => requiresShiftGuard.value && !cashSession.hasActiveShift);
+const showOpenShiftOverlay = computed(
+  () => requiresShiftGuard.value && cashSession.checkedOnce && !cashSession.hasActiveShift
+);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 const searchQuery = ref('');
 const selectedCategoryId = ref<number | null>(null);
@@ -94,6 +105,9 @@ const showReceiptModal = ref(false);
 const receiptTransaction = ref<TransactionRecord | null>(null);
 const showSwitchCashierConfirm = ref(false);
 const switchingCashier = ref(false);
+const showQrisVerificationDrawer = ref(false);
+const pendingQrisCount = ref(0);
+let qrisPollTimer: number | null = null;
 
 function requestSwitchCashier() {
   if (pos.cart.length > 0) {
@@ -275,6 +289,7 @@ function hasOptions(product: PosProduct): boolean {
 }
 
 function handleProductClick(product: PosProduct) {
+  if (isShiftLocked.value) return;
   if (hasOptions(product)) {
     optionModalProduct.value = product;
     selectedModalModifierIds.value = [];
@@ -324,6 +339,7 @@ function confirmStandardWithModifiers(product: PosProduct) {
 }
 
 function handleScannedBarcode(code: string) {
+  if (isShiftLocked.value) return;
   const result = pos.findAndAddByBarcode(code);
   if (result.status === 'added') {
     playBeep(true);
@@ -341,6 +357,7 @@ function handleScannedBarcode(code: string) {
 }
 
 function handleBarcodeEnter() {
+  if (isShiftLocked.value) return;
   const code = searchQuery.value.trim();
   if (!code) return;
 
@@ -375,12 +392,16 @@ function toggleItemExpand(key: string) {
 }
 
 async function handleHoldTransaction() {
-  if (pos.cart.length === 0) return;
+  if (isShiftLocked.value || pos.cart.length === 0) return;
   try {
     const held = await pos.holdTransaction();
     mobileCartOpen.value = false;
     toast.info(`Transaksi ${held.invoice_number} disimpan ke daftar Hold.`);
   } catch (err: any) {
+    if (isCashSessionRequiredError(err)) {
+      handleCashSessionRequired(err.response?.data?.message);
+      return;
+    }
     toast.error(err.response?.data?.message || 'Gagal menahan transaksi.');
   }
 }
@@ -401,7 +422,7 @@ async function handleDeleteHeld(id: number) {
 }
 
 function openPaymentModal() {
-  if (pos.cart.length === 0 || license.isReadOnlyMode) return;
+  if (isShiftLocked.value || pos.cart.length === 0 || license.isReadOnlyMode) return;
   paymentError.value = '';
   pos.initDefaultPayment();
   activePaymentUid.value = pos.payments[0]?.uid ?? null;
@@ -430,6 +451,7 @@ function applyQuickCash(nominal: number) {
 }
 
 async function submitCheckout() {
+  if (isShiftLocked.value) return;
   paymentError.value = '';
   if (!pos.isPaymentValid) {
     paymentError.value = pos.paymentValidationError || 'Periksa kembali rincian pembayaran.';
@@ -462,6 +484,10 @@ async function submitCheckout() {
       void loadActiveShiftBadge();
     }
   } catch (err: any) {
+    if (isCashSessionRequiredError(err)) {
+      handleCashSessionRequired(err.response?.data?.message);
+      return;
+    }
     const errors = err.response?.data?.errors;
     if (errors) {
       const firstErr = Object.values(errors).flat()[0];
@@ -472,7 +498,28 @@ async function submitCheckout() {
   }
 }
 
+function handleCashSessionRequired(message?: string) {
+  showPaymentModal.value = false;
+  showCameraModal.value = false;
+  optionModalProduct.value = null;
+  cashSession.clearActiveSession();
+  cashSession.checkedOnce = true;
+  shiftRequiredReason.value =
+    message || 'Shift kasir belum dibuka atau sudah ditutup. Silakan buka shift dan masukkan modal awal laci.';
+  toast.warning(shiftRequiredReason.value);
+}
+
+function handleShiftOpened() {
+  shiftRequiredReason.value = '';
+}
+
 function handleKeydown(e: KeyboardEvent) {
+  if (isShiftLocked.value) {
+    if (e.key === 'F2' || e.key === 'Escape') {
+      e.preventDefault();
+    }
+    return;
+  }
   if (e.key === 'F2') {
     e.preventDefault();
     searchInputRef.value?.focus();
@@ -483,11 +530,27 @@ function handleKeydown(e: KeyboardEvent) {
 async function loadActiveShiftBadge() {
   if (!auth.can('cash_sessions.manage')) return;
   try {
-    const { data } = await http.get('/cash-sessions/active');
-    activeShift.value = data.data ?? null;
+    await cashSession.fetchActiveSession();
   } catch {
-    activeShift.value = null;
+    // Tetap tangani oleh state cashSession
   }
+}
+
+async function pollPendingQrisCount() {
+  if (!isCafeEnabled.value || !sync.isOnline) return;
+  try {
+    const { data } = await http.get('/modules/cafe/payment-verifications', {
+      params: { status: 'pending_verification' },
+    });
+    pendingQrisCount.value = Number(data.pending_count ?? 0);
+  } catch {
+    // Abaikan error polling latar belakang
+  }
+}
+
+function handleQrisVerificationUpdated(payload: { pendingCount: number }) {
+  pendingQrisCount.value = payload.pendingCount;
+  void pos.loadHeldTransactions();
 }
 
 function ensureValidSelectedCategory() {
@@ -509,6 +572,22 @@ async function handleRefreshCatalog() {
     toast.error(err?.response?.data?.message || 'Gagal memperbarui katalog dari server.');
   }
 }
+
+watch(
+  () => [auth.user?.id, auth.user?.branch?.id],
+  () => {
+    void loadActiveShiftBadge();
+  }
+);
+
+watch(
+  () => sync.isOnline,
+  (online) => {
+    if (online) {
+      void loadActiveShiftBadge();
+    }
+  }
+);
 
 watch(
   () => sync.catalogVersion,
@@ -552,6 +631,13 @@ onMounted(async () => {
     router.replace({ query: {} });
   }
 
+  if (isCafeEnabled.value) {
+    void pollPendingQrisCount();
+    qrisPollTimer = window.setInterval(() => {
+      void pollPendingQrisCount();
+    }, 15000);
+  }
+
   const resumeId = Number(route.query.resume);
   if (resumeId) {
     try {
@@ -572,12 +658,20 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown);
   hidBarcodeListener?.stop();
   if (highlightTimer) window.clearTimeout(highlightTimer);
+  if (qrisPollTimer) {
+    window.clearInterval(qrisPollTimer);
+    qrisPollTimer = null;
+  }
 });
 </script>
 
 <template>
   <!-- FULL-HEIGHT SPLIT-PANE POS WORKSPACE -->
-  <div class="flex flex-col md:flex-row gap-3.5 md:h-[calc(100vh-5.5rem)] lg:h-[calc(100vh-6rem)] md:overflow-hidden pb-20 md:pb-0">
+  <div
+    class="flex flex-col md:flex-row gap-3.5 md:h-[calc(100vh-5.5rem)] lg:h-[calc(100vh-6rem)] md:overflow-hidden pb-20 md:pb-0 transition-opacity"
+    :class="isShiftLocked ? 'pointer-events-none select-none opacity-60' : ''"
+    :aria-hidden="isShiftLocked ? 'true' : undefined"
+  >
     <!-- LEFT PANE: CATALOG (Desktop 65% / Tablet 58% / Mobile 100%) -->
     <section class="flex-1 min-w-0 flex flex-col gap-3 md:overflow-hidden">
       <!-- License Read-Only Alert -->
@@ -703,6 +797,33 @@ onBeforeUnmount(() => {
               <Wallet class="w-3 h-3" />
               <span>{{ activeShift ? `Shift Aktif (${activeShift.session_number})` : 'Buka Shift' }}</span>
             </RouterLink>
+
+            <!-- Verifikasi QRIS Self-Order Pill (Khusus Modul Cafe) -->
+            <button
+              v-if="isCafeEnabled"
+              type="button"
+              @click="showQrisVerificationDrawer = true"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer"
+              :class="
+                pendingQrisCount > 0
+                  ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              "
+              title="Verifikasi pembayaran QRIS dari Self-Order QR Meja"
+            >
+              <span
+                v-if="pendingQrisCount > 0"
+                class="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"
+              />
+              <ShieldCheck v-else class="w-3 h-3 text-indigo-600 shrink-0" />
+              <span>Verifikasi QRIS</span>
+              <span
+                v-if="pendingQrisCount > 0"
+                class="min-w-4 h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center pos-num"
+              >
+                {{ pendingQrisCount }}
+              </span>
+            </button>
           </div>
 
           <div class="flex items-center gap-1.5">
@@ -1794,6 +1915,24 @@ onBeforeUnmount(() => {
 
     <!-- MODAL 6: CAMERA BARCODE / QR SCANNER -->
     <CameraScannerModal :show="showCameraModal" @close="showCameraModal = false" @scanned="handleScannedBarcode" />
+
+    <!-- DRAWER VERIFIKASI QRIS SELF-ORDER -->
+    <QrisPaymentVerificationDrawer
+      v-if="isCafeEnabled"
+      :show="showQrisVerificationDrawer"
+      @close="showQrisVerificationDrawer = false"
+      @updated="handleQrisVerificationUpdated"
+    />
+
+    <!-- MODAL WAJIB BUKA SHIFT KASIR (BLOCKING OVERLAY) -->
+    <OpenShiftModal
+      :show="showOpenShiftOverlay"
+      :dismissible="false"
+      :is-offline="!sync.isOnline"
+      :reason-message="shiftRequiredReason"
+      @opened="handleShiftOpened"
+      @switch-cashier="executeSwitchCashier"
+    />
 
     <!-- MODAL 7: KONFIRMASI GANTI KASIR SAAT KERANJANG TERISI -->
     <Teleport to="body">

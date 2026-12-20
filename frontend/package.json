@@ -10,10 +10,12 @@
     "test:unit": "vitest run"
   },
   "dependencies": {
+    "@types/qrcode": "^1.5.6",
     "axios": "^1.22.0",
     "dexie": "^4.4.7",
     "lucide-vue-next": "^1.0.0",
     "pinia": "^4.1.0",
+    "qrcode": "^1.5.4",
     "tweetnacl": "^1.0.3",
     "vue": "^3.5.46",
     "vue-router": "^5.6.1"

@@ -7,7 +7,7 @@ const props = withDefaults(
     show: boolean;
     title: string;
     subtitle?: string;
-    width?: 'md' | 'lg' | 'xl';
+    width?: 'md' | 'lg' | 'xl' | '2xl' | '3xl';
   }>(),
   {
     width: 'lg',
@@ -65,6 +65,8 @@ onBeforeUnmount(() => {
             'max-w-md': width === 'md',
             'max-w-lg': width === 'lg',
             'max-w-xl': width === 'xl',
+            'max-w-3xl': width === '2xl',
+            'max-w-4xl': width === '3xl',
           }"
         >
           <!-- Sticky Header -->

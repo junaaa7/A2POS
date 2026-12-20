@@ -22,6 +22,7 @@ import HardwareSettingsView from '../../modules/settings/HardwareSettingsView.vu
 import LicenseView from '../../modules/settings/LicenseView.vue';
 import CafeTablesView from '../../modules/cafe/CafeTablesView.vue';
 import KitchenDisplayView from '../../modules/cafe/KitchenDisplayView.vue';
+import PublicMenuView from '../../modules/public-menu/PublicMenuView.vue';
 import ServiceAssignmentsView from '../../modules/service/ServiceAssignmentsView.vue';
 import SuperAdminDashboardView from '../../modules/super-admin/SuperAdminDashboardView.vue';
 import SuperAdminTenantsView from '../../modules/super-admin/SuperAdminTenantsView.vue';
@@ -33,6 +34,12 @@ const router = createRouter({
   routes: [
     { path: '/login', name: 'login', component: LoginView, meta: { guestOnly: true } },
     { path: '/register', name: 'register', component: RegisterView, meta: { guestOnly: true } },
+    {
+      path: '/menu/:qrToken',
+      name: 'public.menu',
+      component: PublicMenuView,
+      meta: { public: true, title: 'Menu Digital' },
+    },
     {
       path: '/',
       component: AppShell,
@@ -196,6 +203,11 @@ function resolveDefaultRoute(auth: ReturnType<typeof useAuthStore>) {
 }
 
 router.beforeEach(async (to) => {
+  // Route publik pelanggan (/menu/:qrToken) sepenuhnya melewati auth, role, module, dan license guard
+  if (to.meta.public) {
+    return true;
+  }
+
   const auth = useAuthStore();
 
   if (auth.token && !auth.user) {
