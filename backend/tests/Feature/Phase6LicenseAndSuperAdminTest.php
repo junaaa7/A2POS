@@ -374,6 +374,10 @@ class Phase6LicenseAndSuperAdminTest extends TestCase
         $licenseId = $licRes->json('data.id');
 
         $this->actingAs($this->ownerA, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 100000])
+            ->assertCreated();
+
+        $this->actingAs($this->ownerA, 'sanctum')
             ->postJson('/api/v1/transactions', [
                 'items' => [['product_id' => $this->productA->id, 'quantity' => 1]],
                 'payments' => [['payment_method_id' => $this->cashA->id, 'amount' => 10000]],

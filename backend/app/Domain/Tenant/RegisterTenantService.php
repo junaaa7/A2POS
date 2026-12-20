@@ -101,6 +101,7 @@ class RegisterTenantService
                 'branch_id' => $branch->id,
                 'name' => trim((string) $data['owner_name']),
                 'email' => $tenant->owner_email,
+                'email_verified_at' => $data['email_verified_at'] ?? null,
                 'phone' => $tenant->phone,
                 'password' => (string) $data['password'],
                 'is_active' => true,

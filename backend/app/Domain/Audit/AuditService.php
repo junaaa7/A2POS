@@ -2,6 +2,7 @@
 
 namespace App\Domain\Audit;
 
+use App\Domain\Tenant\TenantContext;
 use App\Models\AuditLog;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
@@ -18,7 +19,7 @@ class AuditService
         $request = request();
 
         return AuditLog::create([
-            'tenant_id' => $user?->tenant_id,
+            'tenant_id' => $user?->tenant_id ?? app(TenantContext::class)->tenantId(),
             'actor_id' => $user?->id,
             'action' => $action,
             'auditable_type' => $auditable ? $auditable->getMorphClass() : null,

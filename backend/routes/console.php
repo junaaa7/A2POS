@@ -10,3 +10,4 @@ Artisan::command('inspire', function () {
 
 Schedule::command('a2pos:check-expired-licenses')->dailyAt('00:05');
 Schedule::command('a2pos:prune-idempotency-keys')->dailyAt('01:00');
+Schedule::command('a2pos:prune-registration-otps')->dailyAt('01:30');

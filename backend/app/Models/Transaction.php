@@ -14,6 +14,7 @@ class Transaction extends Model
 
     protected $fillable = [
         'uuid',
+        'public_order_token',
         'tenant_id',
         'store_id',
         'branch_id',
@@ -26,6 +27,13 @@ class Transaction extends Model
         'order_type',
         'dining_table_id',
         'kitchen_status',
+        'payment_choice',
+        'payment_verification_status',
+        'payment_proof_path',
+        'payment_sender_name',
+        'payment_verified_by',
+        'payment_verified_at',
+        'payment_rejection_reason',
         'subtotal',
         'item_discount_total',
         'discount_type',
@@ -53,6 +61,28 @@ class Transaction extends Model
         });
     }
 
+    public static function generateUniquePublicOrderToken(): string
+    {
+        do {
+            $token = bin2hex(random_bytes(20)); // 40 karakter hex acak (160-bit entropy)
+        } while (self::withoutGlobalScope('tenant')->where('public_order_token', $token)->exists());
+
+        return $token;
+    }
+
+    public function getPaymentProofUrlAttribute(): ?string
+    {
+        if (empty($this->payment_proof_path)) {
+            return null;
+        }
+
+        if (str_starts_with($this->payment_proof_path, 'http://') || str_starts_with($this->payment_proof_path, 'https://')) {
+            return $this->payment_proof_path;
+        }
+
+        return '/storage/' . ltrim($this->payment_proof_path, '/');
+    }
+
     protected function casts(): array
     {
         return [
@@ -69,6 +99,7 @@ class Transaction extends Model
             'voided_at' => 'datetime',
             'completed_at' => 'datetime',
             'synced_at' => 'datetime',
+            'payment_verified_at' => 'datetime',
         ];
     }
 
@@ -105,6 +136,11 @@ class Transaction extends Model
     public function voidedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'voided_by');
+    }
+
+    public function paymentVerifiedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'payment_verified_by');
     }
 
     public function cashSession(): BelongsTo

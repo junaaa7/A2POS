@@ -243,9 +243,11 @@ class TenantPurgeService
     {
         $sources = [
             ['stores', 'logo_path'],
+            ['stores', 'qris_image_path'],
             ['categories', 'image_path'],
             ['products', 'image_path'],
             ['expenses', 'receipt_path'],
+            ['transactions', 'payment_proof_path'],
         ];
 
         $paths = [];
@@ -300,9 +302,14 @@ class TenantPurgeService
             }
         }
 
-        $logoDir = "store-logos/tenant-{$tenantId}";
-        if ($disk->exists($logoDir)) {
-            $disk->deleteDirectory($logoDir);
+        foreach ([
+            "store-logos/tenant-{$tenantId}",
+            "store-qris/tenant-{$tenantId}",
+            "payment-proofs/tenant-{$tenantId}",
+        ] as $dir) {
+            if ($disk->exists($dir)) {
+                $disk->deleteDirectory($dir);
+            }
         }
     }
 }

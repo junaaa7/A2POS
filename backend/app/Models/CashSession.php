@@ -32,6 +32,10 @@ class CashSession extends Model
         'notes',
     ];
 
+    protected $appends = [
+        'shift_number',
+    ];
+
     protected function casts(): array
     {
         return [
@@ -46,6 +50,11 @@ class CashSession extends Model
             'opened_at' => 'datetime',
             'closed_at' => 'datetime',
         ];
+    }
+
+    public function getShiftNumberAttribute(): ?string
+    {
+        return $this->attributes['session_number'] ?? null;
     }
 
     public function branch(): BelongsTo

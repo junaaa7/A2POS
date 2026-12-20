@@ -133,6 +133,10 @@ class Phase5OfflineSyncTest extends TestCase
 
     public function test_idempotency_middleware_prevents_double_checkout_and_rejects_mismatched_payload(): void
     {
+        $this->actingAs($this->cashier, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 200000])
+            ->assertCreated();
+
         $idemKey = (string) Str::uuid();
         $payload = [
             'items' => [['product_id' => $this->productA->id, 'quantity' => 2]],
@@ -433,6 +437,10 @@ class Phase5OfflineSyncTest extends TestCase
         $this->actingAs($ownerB, 'sanctum')->postJson("/api/v1/sync/logs/{$logAId}/resolve")->assertNotFound();
 
         // Tenant B menggunakan Idempotency-Key yang IDENTIK dengan Tenant A -> tidak bentrok (harus 201 Created, bukan 409)
+        $this->actingAs($ownerB, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 100000])
+            ->assertCreated();
+
         $this->actingAs($ownerB, 'sanctum')
             ->withHeader('Idempotency-Key', $sharedKey)
             ->postJson('/api/v1/transactions', [

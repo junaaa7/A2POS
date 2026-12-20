@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\CashSession;
 use App\Models\Customer;
 use App\Models\DiningTable;
 use App\Models\KitchenTicket;
@@ -106,6 +107,18 @@ class Phase7BusinessModulesTest extends TestCase
             'tenant_id' => $this->tenant->id,
             'name' => 'Dus',
             'short_name' => 'dus',
+        ]);
+
+        CashSession::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'store_id' => $this->store->id,
+            'branch_id' => $this->branch->id,
+            'user_id' => $this->owner->id,
+            'session_number' => 'SHF-P7-0001',
+            'status' => 'open',
+            'opening_cash' => 250000,
+            'expected_cash' => 250000,
+            'opened_at' => now(),
         ]);
     }
 
@@ -545,6 +558,10 @@ class Phase7BusinessModulesTest extends TestCase
             'sell_price' => 50000,
             'track_stock' => false,
         ]);
+        $this->actingAs($ownerB, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 150000])
+            ->assertCreated();
+
         $txBId = $this->actingAs($ownerB, 'sanctum')->postJson('/api/v1/transactions', [
             'order_type' => 'service',
             'items' => [['product_id' => $svcB->id, 'quantity' => 1, 'assigned_user_id' => $ownerB->id]],

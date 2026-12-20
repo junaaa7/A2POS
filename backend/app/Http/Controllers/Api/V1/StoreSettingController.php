@@ -8,6 +8,7 @@ use App\Domain\Tenant\TenantContext;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Settings\UpdateStoreSettingsRequest;
 use App\Http\Requests\Settings\UploadStoreLogoRequest;
+use App\Http\Requests\Settings\UploadStoreQrisRequest;
 use App\Models\Store;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -87,6 +88,28 @@ class StoreSettingController extends Controller
 
         return response()->json([
             'message' => 'Logo toko berhasil dihapus.',
+            ...$updated,
+        ]);
+    }
+
+    public function uploadQris(UploadStoreQrisRequest $request): JsonResponse
+    {
+        $store = Store::findOrFail($this->context->storeId());
+        $updated = $this->service->uploadQrisImage($store, $request->file('qris_image'));
+
+        return response()->json([
+            'message' => 'Gambar QRIS statis berhasil diunggah.',
+            ...$updated,
+        ]);
+    }
+
+    public function deleteQris(): JsonResponse
+    {
+        $store = Store::findOrFail($this->context->storeId());
+        $updated = $this->service->deleteQrisImage($store);
+
+        return response()->json([
+            'message' => 'Gambar QRIS statis berhasil dihapus.',
             ...$updated,
         ]);
     }

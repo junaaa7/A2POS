@@ -19,7 +19,7 @@ class User extends Authenticatable
     ];
 
     protected $fillable = [
-        'tenant_id', 'store_id', 'branch_id', 'name', 'email',
+        'tenant_id', 'store_id', 'branch_id', 'name', 'email', 'email_verified_at',
         'phone', 'password', 'pin_hash', 'is_active', 'last_login_at',
     ];
 
@@ -35,6 +35,7 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
+            'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
             'last_login_at' => 'datetime',

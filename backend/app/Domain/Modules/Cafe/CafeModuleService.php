@@ -23,7 +23,7 @@ class CafeModuleService
     {
         $resolvedBranchId = $branchId ?? $this->context->branchId();
 
-        return DiningTable::with([
+        $tables = DiningTable::with([
             'activeTransaction:id,invoice_number,grand_total,status,created_at,customer_id,customer_name',
             'activeTransaction.customer:id,name',
         ])
@@ -32,6 +32,23 @@ class CafeModuleService
             ->orderBy('area')
             ->orderBy('code')
             ->get();
+
+        // Hitung pesanan QRIS menunggu verifikasi per meja dalam 1 query agregasi
+        $tableIds = $tables->pluck('id')->all();
+        $pendingByTable = !empty($tableIds)
+            ? Transaction::where('payment_choice', 'qris_static')
+                ->where('payment_verification_status', 'pending_verification')
+                ->whereIn('dining_table_id', $tableIds)
+                ->selectRaw('dining_table_id, COUNT(*) as cnt')
+                ->groupBy('dining_table_id')
+                ->pluck('cnt', 'dining_table_id')
+            : collect();
+
+        $tables->each(function (DiningTable $table) use ($pendingByTable) {
+            $table->setAttribute('pending_qris_count', (int) ($pendingByTable[$table->id] ?? 0));
+        });
+
+        return $tables;
     }
 
     public function createTable(array $data): DiningTable
@@ -62,6 +79,7 @@ class CafeModuleService
                 'tenant_id' => $tenantId,
                 'branch_id' => $branchId,
                 'code' => strtoupper(trim((string) $data['code'])),
+                'qr_token' => DiningTable::generateUniqueQrToken(),
                 'name' => trim((string) $data['name']),
                 'area' => isset($data['area']) && trim((string) $data['area']) !== '' ? trim((string) $data['area']) : null,
                 'capacity' => (int) ($data['capacity'] ?? 4),
@@ -133,6 +151,47 @@ class CafeModuleService
         $old = $table->only(['code', 'name']);
         $table->delete();
         $this->audit->log('cafe.table_deleted', $table, $old, null);
+    }
+
+    public function getTableQrDetail(DiningTable $table): DiningTable
+    {
+        if (empty($table->qr_token)) {
+            $table->update(['qr_token' => DiningTable::generateUniqueQrToken()]);
+        }
+
+        return $table->fresh([
+            'branch:id,store_id,code,name',
+            'branch.store:id,name,logo_path,currency',
+            'activeTransaction:id,invoice_number,grand_total,status,created_at,customer_id,customer_name',
+            'activeTransaction.customer:id,name',
+        ]);
+    }
+
+    public function regenerateTableQr(DiningTable $table): DiningTable
+    {
+        return DB::transaction(function () use ($table) {
+            /** @var DiningTable $locked */
+            $locked = DiningTable::whereKey($table->id)->lockForUpdate()->firstOrFail();
+            $oldSuffix = is_string($locked->qr_token) ? substr($locked->qr_token, -6) : null;
+            $newToken = DiningTable::generateUniqueQrToken();
+
+            $locked->update(['qr_token' => $newToken]);
+
+            $this->audit->log('cafe.table_qr_regenerated', $locked, [
+                'code' => $locked->code,
+                'old_token_suffix' => $oldSuffix,
+            ], [
+                'code' => $locked->code,
+                'new_token_suffix' => substr($newToken, -6),
+            ]);
+
+            return $locked->fresh([
+                'branch:id,store_id,code,name',
+                'branch.store:id,name,logo_path,currency',
+                'activeTransaction:id,invoice_number,grand_total,status,created_at,customer_id,customer_name',
+                'activeTransaction.customer:id,name',
+            ]);
+        });
     }
 
     public function listModifiers(?int $productId = null, bool $activeOnly = false): Collection
@@ -277,6 +336,70 @@ class CafeModuleService
         });
     }
 
+    /**
+     * Membuat tiket dapur tambahan (antrean baru di KDS) khusus untuk pesanan tambahan
+     * yang digabungkan ke open bill meja yang sedang berjalan.
+     *
+     * @param  array<int, \App\Models\TransactionItem>  $addedItems
+     */
+    public function createAdditionalKitchenTicketForItems(
+        Transaction $transaction,
+        array $addedItems,
+        ?string $orderNotes = null,
+        ?string $customerName = null
+    ): KitchenTicket {
+        return DB::transaction(function () use ($transaction, $addedItems, $orderNotes, $customerName) {
+            $transaction->loadMissing(['diningTable', 'customer']);
+            $resolvedCustomerName = (is_string($customerName) && trim($customerName) !== '')
+                ? trim($customerName)
+                : $this->resolveTransactionCustomerName($transaction);
+
+            $itemsSnapshot = collect($addedItems)->map(fn ($item) => [
+                'product_id' => $item->product_id,
+                'product_name' => $item->product_name,
+                'variant_name' => $item->variant_name,
+                'quantity' => (float) $item->quantity,
+                'unit_name' => $item->unit_name,
+                'modifiers' => $item->modifiers ?? [],
+                'notes' => $item->notes,
+            ])->values()->all();
+
+            $ticketNumber = $this->generateTicketNumber($transaction->tenant_id);
+
+            $ticket = KitchenTicket::create([
+                'tenant_id' => $transaction->tenant_id,
+                'branch_id' => $transaction->branch_id,
+                'transaction_id' => $transaction->id,
+                'dining_table_id' => $transaction->dining_table_id,
+                'customer_name' => $resolvedCustomerName,
+                'ticket_number' => $ticketNumber,
+                'order_type' => $transaction->order_type === 'takeaway' ? 'takeaway' : 'dine_in',
+                'status' => 'queued',
+                'items_snapshot' => $itemsSnapshot,
+                'notes' => (is_string($orderNotes) && trim($orderNotes) !== '') ? trim($orderNotes) : null,
+            ]);
+
+            $transaction->update(['kitchen_status' => 'queued']);
+
+            $this->audit->log('cafe.kitchen_ticket_created', $ticket, null, [
+                'ticket_number' => $ticket->ticket_number,
+                'transaction_id' => $transaction->id,
+                'order_type' => $ticket->order_type,
+                'dining_table_id' => $ticket->dining_table_id,
+                'customer_name' => $ticket->customer_name,
+                'additional_order' => true,
+            ]);
+
+            return $this->hydrateTicketCustomerName(
+                $ticket->load([
+                    'diningTable:id,code,name,area',
+                    'transaction:id,invoice_number,status,customer_id,customer_name',
+                    'transaction.customer:id,name,phone',
+                ])
+            );
+        });
+    }
+
     public function releaseTableForTransaction(Transaction $transaction): void
     {
         if (!$transaction->dining_table_id) {
@@ -302,9 +425,17 @@ class CafeModuleService
 
         return KitchenTicket::with([
             'diningTable:id,code,name,area,status',
-            'transaction:id,invoice_number,status,customer_id,customer_name,grand_total',
+            'transaction:id,invoice_number,status,customer_id,customer_name,grand_total,payment_choice,payment_verification_status',
             'transaction.customer:id,name,phone',
         ])
+            // Eksplisit kecualikan pesanan QRIS Statis yang pembayarannya belum diverifikasi kasir
+            ->whereHas('transaction', function ($tq) {
+                $tq->where(function ($sub) {
+                    $sub->where('payment_choice', '!=', 'qris_static')
+                        ->orWhereNull('payment_choice')
+                        ->orWhere('payment_verification_status', 'verified');
+                });
+            })
             ->when($resolvedBranchId, fn ($q) => $q->where('branch_id', $resolvedBranchId))
             ->when($status, fn ($q) => $q->where('status', $status))
             ->when(!$status && !$includeClosed, fn ($q) => $q->whereIn('status', ['queued', 'preparing', 'ready']))

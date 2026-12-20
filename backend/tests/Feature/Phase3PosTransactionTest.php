@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\CashSession;
 use App\Models\Category;
 use App\Models\Customer;
 use App\Models\PaymentMethod;
@@ -166,6 +167,21 @@ class Phase3PosTransactionTest extends TestCase
             'name' => 'Budi Pelanggan',
             'phone' => '08123456789',
         ]);
+
+        // Buka shift aktif untuk owner & cashier agar pengujian checkout POS memenuhi syarat shift wajib
+        foreach ([$this->owner, $this->cashier] as $idx => $staff) {
+            CashSession::withoutGlobalScopes()->create([
+                'tenant_id' => $this->tenant->id,
+                'store_id' => $this->store->id,
+                'branch_id' => $this->branch->id,
+                'user_id' => $staff->id,
+                'session_number' => 'SHF-P3-000' . ($idx + 1),
+                'status' => 'open',
+                'opening_cash' => 200000,
+                'expected_cash' => 200000,
+                'opened_at' => now(),
+            ]);
+        }
     }
 
     private function setTaxSettings(bool $enabled, float $rate, bool $inclusive, string $label = 'PPN'): void

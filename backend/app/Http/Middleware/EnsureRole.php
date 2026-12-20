@@ -18,6 +18,7 @@ class EnsureRole
                 'license_activate' => 'Hanya Pemilik Toko (Owner) yang dapat mengelola aktivasi lisensi.',
                 'backup' => 'Hanya Pemilik Toko (Owner) yang diizinkan mengunduh backup data toko.',
                 'device_unbind' => 'Hanya Pemilik Toko (Owner) yang dapat melepas perangkat dari lisensi.',
+                'opname_approve' => 'Hanya Pemilik Toko (Owner) yang dapat menyetujui, menolak, atau memfinalisasi Stock Opname.',
                 default => 'Anda tidak memiliki hak akses untuk fitur ini.',
             };
 

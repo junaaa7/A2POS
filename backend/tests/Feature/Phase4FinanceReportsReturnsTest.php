@@ -274,6 +274,10 @@ class Phase4FinanceReportsReturnsTest extends TestCase
 
     public function test_partial_and_full_return_restock_and_supervisor_pin(): void
     {
+        $this->actingAs($this->cashier, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 200000])
+            ->assertCreated();
+
         // Transaksi 5 pcs Produk A (stok 50 -> 45)
         $txRes = $this->actingAs($this->cashier, 'sanctum')
             ->postJson('/api/v1/transactions', [
@@ -343,6 +347,10 @@ class Phase4FinanceReportsReturnsTest extends TestCase
     {
         // Produk B saat ini: cost_price = 10.000, sell_price = 15.000
         $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 200000])
+            ->assertCreated();
+
+        $this->actingAs($this->owner, 'sanctum')
             ->postJson('/api/v1/transactions', [
                 'items' => [['product_id' => $this->productB->id, 'quantity' => 1]],
                 'payments' => [['payment_method_id' => $this->cashMethod->id, 'amount' => 15000]],
@@ -364,6 +372,10 @@ class Phase4FinanceReportsReturnsTest extends TestCase
     public function test_all_six_reports_and_pdf_xlsx_exports(): void
     {
         $today = now()->toDateString();
+
+        $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 200000])
+            ->assertCreated();
 
         // Buat 2 transaksi (Cash & QRIS) + 1 pengeluaran bank
         $this->actingAs($this->owner, 'sanctum')

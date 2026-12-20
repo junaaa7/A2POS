@@ -97,10 +97,14 @@ class OrderCustomerNameTest extends TestCase
             'quantity' => 100,
         ]);
 
-        // Aktifkan modul cafe agar tiket dapur ikut teruji
+        // Aktifkan modul cafe agar tiket dapur ikut teruji & buka shift kasir aktif
         $this->actingAs($this->owner, 'sanctum')
             ->postJson('/api/v1/settings/business-preset', ['preset' => 'cafe_restaurant'])
             ->assertOk();
+
+        $this->actingAs($this->owner, 'sanctum')
+            ->postJson('/api/v1/cash-sessions/open', ['opening_cash' => 200000])
+            ->assertCreated();
     }
 
     public function test_online_checkout_with_customer_name_only_does_not_insert_into_customers_table(): void

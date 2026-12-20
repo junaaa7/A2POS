@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Api\V1\Modules;
 
 use App\Domain\Modules\Cafe\CafeModuleService;
+use App\Domain\Modules\Cafe\CafePaymentVerificationService;
 use App\Domain\Tenant\TenantContext;
 use App\Http\Controllers\Controller;
 use App\Models\DiningTable;
 use App\Models\KitchenTicket;
 use App\Models\ProductModifier;
+use App\Models\Transaction;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -16,6 +18,7 @@ class CafeModuleController extends Controller
 {
     public function __construct(
         private readonly CafeModuleService $service,
+        private readonly CafePaymentVerificationService $paymentVerifications,
         private readonly TenantContext $context
     ) {}
 
@@ -82,6 +85,21 @@ class CafeModuleController extends Controller
         $this->service->deleteTable($table);
 
         return response()->json(['message' => 'Meja berhasil dihapus.']);
+    }
+
+    public function tableQr(DiningTable $table): JsonResponse
+    {
+        return response()->json([
+            'data' => $this->service->getTableQrDetail($table),
+        ]);
+    }
+
+    public function regenerateTableQr(DiningTable $table): JsonResponse
+    {
+        return response()->json([
+            'message' => 'QR Code meja berhasil direset. Link QR lama kini tidak berlaku.',
+            'data' => $this->service->regenerateTableQr($table),
+        ]);
     }
 
     public function modifiers(Request $request): JsonResponse
@@ -155,6 +173,43 @@ class CafeModuleController extends Controller
         return response()->json([
             'message' => 'Status tiket dapur diperbarui.',
             'data' => $this->service->updateTicketStatus($ticket, $validated['status']),
+        ]);
+    }
+
+    public function paymentVerifications(Request $request): JsonResponse
+    {
+        $branchId = $request->filled('branch_id') ? $request->integer('branch_id') : $this->context->branchId();
+        $status = $request->filled('status') ? $request->string('status')->toString() : 'pending_verification';
+
+        return response()->json(
+            $this->paymentVerifications->listVerifications($branchId, $status)
+        );
+    }
+
+    public function verifyPayment(Request $request, Transaction $transaction): JsonResponse
+    {
+        $verified = $this->paymentVerifications->verifyPayment($transaction, $request->user());
+
+        return response()->json([
+            'message' => 'Pembayaran QRIS dikonfirmasi lunas dan pesanan diteruskan ke dapur (KDS).',
+            'data' => $verified,
+        ]);
+    }
+
+    public function rejectPayment(Request $request, Transaction $transaction): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:255'],
+        ], [
+            'reason.required' => 'Alasan penolakan wajib diisi.',
+            'reason.min' => 'Alasan penolakan minimal 3 karakter.',
+        ]);
+
+        $rejected = $this->paymentVerifications->rejectPayment($transaction, $request->user(), $validated['reason']);
+
+        return response()->json([
+            'message' => 'Pembayaran QRIS ditolak. Pelanggan dapat mengunggah ulang bukti bayar.',
+            'data' => $rejected,
         ]);
     }
 }

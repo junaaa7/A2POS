@@ -46,8 +46,15 @@ class StoreSettingService
 
         return [
             'store' => array_merge(
-                $store->only(['id', 'name', 'legal_name', 'tax_number', 'phone', 'email', 'address', 'currency', 'timezone', 'logo_path']),
-                ['logo_url' => $store->logo_url]
+                $store->only([
+                    'id', 'name', 'legal_name', 'tax_number', 'phone', 'email', 'address',
+                    'currency', 'timezone', 'logo_path',
+                    'self_order_qris_enabled', 'qris_image_path', 'qris_merchant_name', 'qris_instructions',
+                ]),
+                [
+                    'logo_url' => $store->logo_url,
+                    'qris_image_url' => $store->qris_image_url,
+                ]
             ),
             'settings' => $defaults,
         ];
@@ -101,6 +108,63 @@ class StoreSettingService
 
             $this->audit->log('store.logo_deleted', $store, ['logo_path' => $oldPath], [
                 'logo_path' => null,
+            ]);
+
+            return $this->getStructuredSettings($store->fresh());
+        });
+    }
+
+    public function uploadQrisImage(Store $store, UploadedFile $file): array
+    {
+        return DB::transaction(function () use ($store, $file) {
+            $oldPath = $store->qris_image_path;
+            $extension = strtolower($file->getClientOriginalExtension() ?: $file->extension() ?: 'png');
+            $directory = "store-qris/tenant-{$store->tenant_id}";
+            $filename = (string) Str::uuid() . '.' . $extension;
+
+            $storedPath = $file->storeAs($directory, $filename, 'public');
+
+            $store->update(['qris_image_path' => $storedPath]);
+
+            if (
+                $oldPath
+                && $oldPath !== $storedPath
+                && !str_starts_with($oldPath, 'http://')
+                && !str_starts_with($oldPath, 'https://')
+                && Storage::disk('public')->exists($oldPath)
+            ) {
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            $this->audit->log('store.qris_updated', $store, ['qris_image_path' => $oldPath], [
+                'qris_image_path' => $storedPath,
+            ]);
+
+            return $this->getStructuredSettings($store->fresh());
+        });
+    }
+
+    public function deleteQrisImage(Store $store): array
+    {
+        return DB::transaction(function () use ($store) {
+            $oldPath = $store->qris_image_path;
+
+            if (
+                $oldPath
+                && !str_starts_with($oldPath, 'http://')
+                && !str_starts_with($oldPath, 'https://')
+                && Storage::disk('public')->exists($oldPath)
+            ) {
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            $store->update([
+                'qris_image_path' => null,
+                'self_order_qris_enabled' => false,
+            ]);
+
+            $this->audit->log('store.qris_deleted', $store, ['qris_image_path' => $oldPath], [
+                'qris_image_path' => null,
             ]);
 
             return $this->getStructuredSettings($store->fresh());

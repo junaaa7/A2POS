@@ -60,7 +60,18 @@ class TransactionController extends Controller
             ->when($request->filled('date_to'), fn ($q) => $q->whereDate('created_at', '<=', $request->string('date_to')->toString()))
             ->when($request->filled('cashier_id'), fn ($q) => $q->where('cashier_id', $request->integer('cashier_id')))
             ->when($request->filled('customer_id'), fn ($q) => $q->where('customer_id', $request->integer('customer_id')))
-            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')->toString()))
+            ->when($request->filled('status'), function ($q) use ($request) {
+                $status = $request->string('status')->toString();
+                $q->where('status', $status);
+                // Pesanan QRIS self-order yang belum diverifikasi tidak dicampur dengan daftar Hold kasir
+                if ($status === 'held' && !$request->boolean('include_unverified_qris')) {
+                    $q->where(function ($sub) {
+                        $sub->where('payment_choice', '!=', 'qris_static')
+                            ->orWhereNull('payment_choice')
+                            ->orWhere('payment_verification_status', 'verified');
+                    });
+                }
+            })
             ->when($request->filled('payment_method'), function ($q) use ($request) {
                 $code = $request->string('payment_method')->toString();
                 $q->whereHas('payments', fn ($sub) => $sub->where('method_code', $code));

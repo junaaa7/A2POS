@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Audit\AuditService;
 use App\Domain\Auth\PinAuthService;
+use App\Domain\Auth\RegistrationOtpService;
 use App\Domain\License\LicenseService;
 use App\Domain\Tenant\RegisterTenantService;
 use App\Domain\Tenant\StoreSettingService;
@@ -13,6 +14,8 @@ use App\Http\Requests\Auth\ChangePinRequest;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\PinLoginRequest;
 use App\Http\Requests\Auth\RegisterTenantRequest;
+use App\Http\Requests\Auth\ResendRegistrationOtpRequest;
+use App\Http\Requests\Auth\VerifyRegistrationOtpRequest;
 use App\Models\Branch;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
@@ -26,6 +29,7 @@ class AuthController extends Controller
         private readonly StoreSettingService $settings,
         private readonly LicenseService $licenseService,
         private readonly RegisterTenantService $registerService,
+        private readonly RegistrationOtpService $registrationOtpService,
         private readonly PinAuthService $pinAuth,
         private readonly TenantContext $tenantContext
     ) {}
@@ -34,6 +38,50 @@ class AuthController extends Controller
     {
         $result = $this->registerService->register($request->validated());
 
+        return $this->buildRegisteredResponse($result, $request, 'Pendaftaran akun & toko berhasil.');
+    }
+
+    public function requestRegisterOtp(RegisterTenantRequest $request): JsonResponse
+    {
+        $data = $this->registrationOtpService->requestOtp($request->validated());
+
+        return response()->json([
+            'message' => 'Kode verifikasi OTP telah dikirim ke email Anda.',
+            ...$data,
+        ], 200);
+    }
+
+    public function resendRegisterOtp(ResendRegistrationOtpRequest $request): JsonResponse
+    {
+        $data = $this->registrationOtpService->resendOtp($request->string('email')->toString());
+
+        return response()->json([
+            'message' => 'Kode verifikasi OTP baru telah dikirim ke email Anda.',
+            ...$data,
+        ], 200);
+    }
+
+    public function verifyRegisterOtp(VerifyRegistrationOtpRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+        $result = $this->registrationOtpService->verifyOtp(
+            emailInput: $validated['email'],
+            otp: $validated['otp'],
+            deviceName: $validated['device_name'] ?? null
+        );
+
+        return $this->buildRegisteredResponse(
+            $result,
+            $request,
+            'Verifikasi email berhasil. Akun & toko Anda siap digunakan.'
+        );
+    }
+
+    /**
+     * @param  array{user: User, token: string, tenant: \App\Models\Tenant}  $result
+     */
+    private function buildRegisteredResponse(array $result, Request $request, string $message): JsonResponse
+    {
         $fingerprint = $this->licenseService->resolveDeviceFingerprint($request);
         $deviceName = $request->string('device_name', 'web-browser')->toString();
         $deviceAuth = $fingerprint
@@ -47,7 +95,7 @@ class AuthController extends Controller
             : ['signed_token' => null, 'payload' => null];
 
         return response()->json([
-            'message' => 'Pendaftaran akun & toko berhasil.',
+            'message' => $message,
             'token' => $result['token'],
             'user' => $this->formatUserPayload($result['user']),
             'license_token' => $deviceAuth['signed_token'],

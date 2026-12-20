@@ -10,12 +10,16 @@ use App\Models\CashSession;
 use App\Models\SalesReturn;
 use App\Models\Transaction;
 use App\Models\User;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class CashSessionService
 {
+    public const ERROR_CODE_REQUIRED = 'CASH_SESSION_REQUIRED';
+    public const MESSAGE_REQUIRED = 'Shift kasir belum dibuka. Silakan buka shift dan masukkan modal awal laci terlebih dahulu.';
+
     public function __construct(
         private readonly TenantContext $context,
         private readonly AuditService $audit
@@ -33,6 +37,26 @@ class CashSessionService
             ->where('status', 'open')
             ->latest('opened_at')
             ->first();
+    }
+
+    /**
+     * Memastikan kasir yang sedang bertugas memiliki shift kasir aktif di cabang terkait.
+     * Menolak dengan HTTP 422 + error_code CASH_SESSION_REQUIRED jika belum dibuka.
+     */
+    public function requireOpenSession(User $user, ?int $branchId = null): CashSession
+    {
+        $session = $this->findOpenSession($user, $branchId);
+        if (!$session) {
+            throw new HttpResponseException(response()->json([
+                'message' => self::MESSAGE_REQUIRED,
+                'error_code' => self::ERROR_CODE_REQUIRED,
+                'errors' => [
+                    'cash_session' => [self::MESSAGE_REQUIRED],
+                ],
+            ], 422));
+        }
+
+        return $session;
     }
 
     public function getActive(User $user, ?int $branchId = null): ?CashSession
@@ -74,6 +98,12 @@ class CashSessionService
 
     public function open(float $openingCash, ?string $notes, User $user): CashSession
     {
+        if ($openingCash <= 0) {
+            throw ValidationException::withMessages([
+                'opening_cash' => ['Modal awal laci kasir harus lebih dari Rp 0.'],
+            ]);
+        }
+
         return DB::transaction(function () use ($openingCash, $notes, $user) {
             $tenantId = $this->context->tenantId() ?? $user->tenant_id;
             $storeId = $this->context->storeId() ?? $user->store_id;

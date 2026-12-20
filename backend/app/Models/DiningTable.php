@@ -22,6 +22,7 @@ class DiningTable extends Model
         'tenant_id',
         'branch_id',
         'code',
+        'qr_token',
         'name',
         'area',
         'capacity',
@@ -30,12 +31,35 @@ class DiningTable extends Model
         'is_active',
     ];
 
+    protected static function booted(): void
+    {
+        static::creating(function (DiningTable $table) {
+            if (empty($table->qr_token)) {
+                $table->qr_token = self::generateUniqueQrToken();
+            }
+        });
+    }
+
+    public static function generateUniqueQrToken(): string
+    {
+        do {
+            $token = bin2hex(random_bytes(16)); // 32 karakter acak (128-bit entropy)
+        } while (self::withoutGlobalScope('tenant')->withTrashed()->where('qr_token', $token)->exists());
+
+        return $token;
+    }
+
     protected function casts(): array
     {
         return [
             'capacity' => 'integer',
             'is_active' => 'boolean',
         ];
+    }
+
+    public function tenant(): BelongsTo
+    {
+        return $this->belongsTo(Tenant::class);
     }
 
     public function branch(): BelongsTo

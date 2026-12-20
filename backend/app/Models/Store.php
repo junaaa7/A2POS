@@ -13,14 +13,19 @@ class Store extends Model
 
     protected $fillable = [
         'tenant_id', 'name', 'legal_name', 'tax_number', 'phone',
-        'email', 'address', 'logo_path', 'currency', 'timezone', 'is_active',
+        'email', 'address', 'logo_path',
+        'self_order_qris_enabled', 'qris_image_path', 'qris_merchant_name', 'qris_instructions',
+        'currency', 'timezone', 'is_active',
     ];
 
-    protected $appends = ['logo_url'];
+    protected $appends = ['logo_url', 'qris_image_url'];
 
     protected function casts(): array
     {
-        return ['is_active' => 'boolean'];
+        return [
+            'is_active' => 'boolean',
+            'self_order_qris_enabled' => 'boolean',
+        ];
     }
 
     public function getLogoUrlAttribute(): ?string
@@ -34,6 +39,19 @@ class Store extends Model
         }
 
         return '/storage/' . ltrim($this->logo_path, '/');
+    }
+
+    public function getQrisImageUrlAttribute(): ?string
+    {
+        if (empty($this->qris_image_path)) {
+            return null;
+        }
+
+        if (str_starts_with($this->qris_image_path, 'http://') || str_starts_with($this->qris_image_path, 'https://')) {
+            return $this->qris_image_path;
+        }
+
+        return '/storage/' . ltrim($this->qris_image_path, '/');
     }
 
     public function branches(): HasMany { return $this->hasMany(Branch::class); }

@@ -6,6 +6,9 @@ use App\Domain\Inventory\StockOpnameService;
 use App\Domain\Inventory\StockService;
 use App\Domain\Tenant\TenantContext;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Inventory\RejectStockOpnameRequest;
+use App\Http\Requests\Inventory\StoreStockOpnameRequest;
+use App\Http\Requests\Inventory\UpdateStockOpnameItemsRequest;
 use App\Models\Stock;
 use App\Models\StockMovement;
 use App\Models\StockOpname;
@@ -89,31 +92,92 @@ class InventoryController extends Controller
         return response()->json(['data' => $movement], 201);
     }
 
-    public function opnames(): JsonResponse
+    public function opnames(Request $request): JsonResponse
+    {
+        return response()->json(
+            $this->opnameService->listForBranch(
+                $request->only(['status', 'search', 'date_from', 'date_to', 'per_page']),
+                $request->user()
+            )
+        );
+    }
+
+    public function showOpname(Request $request, StockOpname $opname): JsonResponse
     {
         return response()->json([
-            'data' => StockOpname::with(['branch:id,name', 'items.product:id,name,sku'])->latest()->get(),
+            'data' => $this->opnameService->getDetail($opname, $request->user()),
         ]);
     }
 
-    public function storeOpname(Request $request): JsonResponse
+    public function storeOpname(StoreStockOpnameRequest $request): JsonResponse
     {
-        $tenantId = $this->context->tenantId();
+        return response()->json([
+            'data' => $this->opnameService->createSession($request->validated(), $request->user()),
+        ], 201);
+    }
+
+    public function updateOpnameItems(UpdateStockOpnameItemsRequest $request, StockOpname $opname): JsonResponse
+    {
+        return response()->json([
+            'message' => 'Draft stock opname berhasil disimpan.',
+            'data' => $this->opnameService->saveDraftItems($opname, $request->validated(), $request->user()),
+        ]);
+    }
+
+    public function submitOpname(Request $request, StockOpname $opname): JsonResponse
+    {
         $validated = $request->validate([
-            'notes' => ['nullable', 'string', 'max:500'],
-            'finalize' => ['sometimes', 'boolean'],
-            'items' => ['required', 'array', 'min:1'],
-            'items.*.product_id' => ['required', Rule::exists('products', 'id')->where('tenant_id', $tenantId)],
-            'items.*.product_variant_id' => ['nullable', Rule::exists('product_variants', 'id')->where('tenant_id', $tenantId)],
-            'items.*.physical_qty' => ['required', 'numeric', 'min:0'],
-            'items.*.notes' => ['nullable', 'string', 'max:255'],
+            'notes' => ['sometimes', 'nullable', 'string', 'max:500'],
         ]);
 
-        return response()->json(['data' => $this->opnameService->createAndOptionallyFinalize($validated)], 201);
+        return response()->json([
+            'message' => 'Stock opname berhasil diajukan ke Owner untuk persetujuan.',
+            'data' => $this->opnameService->submit($opname, $request->user(), $validated['notes'] ?? null),
+        ]);
     }
 
-    public function finalizeOpname(StockOpname $opname): JsonResponse
+    public function approveOpname(Request $request, StockOpname $opname): JsonResponse
     {
-        return response()->json(['data' => $this->opnameService->finalize($opname)]);
+        $validated = $request->validate([
+            'item_notes' => ['sometimes', 'array'],
+            'item_notes.*.id' => ['required_with:item_notes', 'integer', 'min:1'],
+            'item_notes.*.notes' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        return response()->json([
+            'message' => 'Stock opname berhasil disetujui dan stok cabang telah diperbarui.',
+            'data' => $this->opnameService->approve(
+                $opname,
+                $request->user(),
+                $validated['item_notes'] ?? []
+            ),
+        ]);
+    }
+
+    public function rejectOpname(RejectStockOpnameRequest $request, StockOpname $opname): JsonResponse
+    {
+        return response()->json([
+            'message' => 'Stock opname ditolak dan dikembalikan ke status draft.',
+            'data' => $this->opnameService->reject(
+                $opname,
+                $request->user(),
+                $request->string('rejection_reason')->toString()
+            ),
+        ]);
+    }
+
+    public function cancelOpname(Request $request, StockOpname $opname): JsonResponse
+    {
+        return response()->json([
+            'message' => 'Sesi stock opname berhasil dibatalkan.',
+            'data' => $this->opnameService->cancel($opname, $request->user()),
+        ]);
+    }
+
+    public function finalizeOpname(Request $request, StockOpname $opname): JsonResponse
+    {
+        return response()->json([
+            'data' => $this->opnameService->finalize($opname, $request->user()),
+        ]);
     }
 }

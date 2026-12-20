@@ -10,6 +10,7 @@ use App\Domain\Modules\Service\ServiceAssignmentService;
 use App\Domain\Tenant\StoreSettingService;
 use App\Domain\Tenant\TenantContext;
 use App\Models\Branch;
+use App\Models\CashSession;
 use App\Models\Customer;
 use App\Models\DiningTable;
 use App\Models\Payment;
@@ -91,8 +92,17 @@ class CheckoutService
             }
 
             $invoiceNumber = $this->generateInvoiceNumber($tenantId);
-            $cashSessionId = $payload['cash_session_id']
-                ?? $this->cashSessionService->findOpenSession($cashier, $branchId)?->id;
+            if ($isOfflineSync) {
+                $cashSessionId = $this->resolveOfflineSyncCashSessionId(
+                    $payload['cash_session_id'] ?? null,
+                    $cashier,
+                    $tenantId,
+                    $branchId
+                );
+            } else {
+                $openSession = $this->cashSessionService->requireOpenSession($cashier, $branchId);
+                $cashSessionId = $openSession->id;
+            }
 
             $diningTableId = !empty($payload['dining_table_id']) ? (int) $payload['dining_table_id'] : null;
             if ($diningTableId !== null) {
@@ -261,9 +271,8 @@ class CheckoutService
             $lockedTx->items()->delete();
             $persistedItems = $this->persistItems($lockedTx, $calc['items']);
 
-            $resolvedCashSessionId = $payload['cash_session_id']
-                ?? $lockedTx->cash_session_id
-                ?? $this->cashSessionService->findOpenSession($cashier, $lockedTx->branch_id)?->id;
+            $openSession = $this->cashSessionService->requireOpenSession($cashier, $lockedTx->branch_id);
+            $resolvedCashSessionId = $openSession->id;
 
             $orderType = array_key_exists('order_type', $payload)
                 ? (string) $payload['order_type']
@@ -467,6 +476,26 @@ class CheckoutService
         }
 
         return [$tenantId, $store, $branchId];
+    }
+
+    private function resolveOfflineSyncCashSessionId(
+        mixed $requestedId,
+        User $cashier,
+        int $tenantId,
+        int $branchId
+    ): ?int {
+        if (!empty($requestedId) && is_numeric($requestedId)) {
+            $validSession = CashSession::where('tenant_id', $tenantId)
+                ->where('branch_id', $branchId)
+                ->whereKey((int) $requestedId)
+                ->first();
+
+            if ($validSession) {
+                return $validSession->id;
+            }
+        }
+
+        return $this->cashSessionService->findOpenSession($cashier, $branchId)?->id;
     }
 
     private function generateInvoiceNumber(int $tenantId): string

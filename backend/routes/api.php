@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\V1\Modules\FashionModuleController;
 use App\Http\Controllers\Api\V1\Modules\ServiceModuleController;
 use App\Http\Controllers\Api\V1\PosController;
 use App\Http\Controllers\Api\V1\ProductController;
+use App\Http\Controllers\Api\V1\PublicCafeMenuController;
 use App\Http\Controllers\Api\V1\PurchaseOrderController;
 use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\ReturnController;
@@ -37,6 +38,25 @@ Route::prefix('v1')->group(function () {
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
     Route::post('/auth/pin-login', [AuthController::class, 'pinLogin'])->middleware('throttle:10,1');
     Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
+    Route::post('/auth/register/request-otp', [AuthController::class, 'requestRegisterOtp'])->middleware('throttle:10,1');
+    Route::post('/auth/register/resend-otp', [AuthController::class, 'resendRegisterOtp'])->middleware('throttle:10,1');
+    Route::post('/auth/register/verify-otp', [AuthController::class, 'verifyRegisterOtp'])->middleware('throttle:15,1');
+
+    // Public Digital Menu & Self-Order per Meja (tanpa login, terisolasi eksklusif via qr_token / public_order_token)
+    Route::prefix('public')->group(function () {
+        Route::get('/menu/{qrToken}', [PublicCafeMenuController::class, 'show'])
+            ->where('qrToken', '[A-Za-z0-9\-_]+')
+            ->middleware('throttle:60,1');
+        Route::post('/menu/{qrToken}/orders', [PublicCafeMenuController::class, 'storeOrder'])
+            ->where('qrToken', '[A-Za-z0-9\-_]+')
+            ->middleware('throttle:20,1');
+        Route::post('/orders/{publicOrderToken}/payment-proof', [PublicCafeMenuController::class, 'uploadPaymentProof'])
+            ->where('publicOrderToken', '[A-Za-z0-9\-_]+')
+            ->middleware('throttle:20,1');
+        Route::get('/orders/{publicOrderToken}/status', [PublicCafeMenuController::class, 'orderStatus'])
+            ->where('publicOrderToken', '[A-Za-z0-9\-_]+')
+            ->middleware('throttle:60,1');
+    });
 
     Route::middleware(['auth:sanctum', 'tenant', 'licensed'])->group(function () {
         // Auth & Session
@@ -64,6 +84,10 @@ Route::prefix('v1')->group(function () {
         Route::post('/store/logo', [StoreSettingController::class, 'uploadLogo'])
             ->middleware('permission:settings.update');
         Route::delete('/store/logo', [StoreSettingController::class, 'deleteLogo'])
+            ->middleware('permission:settings.update');
+        Route::post('/store/qris', [StoreSettingController::class, 'uploadQris'])
+            ->middleware('permission:settings.update');
+        Route::delete('/store/qris', [StoreSettingController::class, 'deleteQris'])
             ->middleware('permission:settings.update');
         Route::get('/settings/store', [StoreSettingController::class, 'show'])
             ->middleware('permission:settings.view');
@@ -111,7 +135,19 @@ Route::prefix('v1')->group(function () {
             Route::post('/movements', [InventoryController::class, 'recordMovement']);
             Route::get('/stock-opnames', [InventoryController::class, 'opnames']);
             Route::post('/stock-opnames', [InventoryController::class, 'storeOpname']);
-            Route::post('/stock-opnames/{opname}/finalize', [InventoryController::class, 'finalizeOpname']);
+            Route::get('/stock-opnames/{opname}', [InventoryController::class, 'showOpname'])->whereNumber('opname');
+            Route::put('/stock-opnames/{opname}/items', [InventoryController::class, 'updateOpnameItems'])->whereNumber('opname');
+            Route::post('/stock-opnames/{opname}/submit', [InventoryController::class, 'submitOpname'])->whereNumber('opname');
+            Route::post('/stock-opnames/{opname}/approve', [InventoryController::class, 'approveOpname'])
+                ->whereNumber('opname')
+                ->middleware('role:owner,opname_approve');
+            Route::post('/stock-opnames/{opname}/reject', [InventoryController::class, 'rejectOpname'])
+                ->whereNumber('opname')
+                ->middleware('role:owner,opname_approve');
+            Route::post('/stock-opnames/{opname}/cancel', [InventoryController::class, 'cancelOpname'])->whereNumber('opname');
+            Route::post('/stock-opnames/{opname}/finalize', [InventoryController::class, 'finalizeOpname'])
+                ->whereNumber('opname')
+                ->middleware('role:owner,opname_approve');
         });
 
         // Customers
@@ -214,6 +250,10 @@ Route::prefix('v1')->group(function () {
                     ->middleware('permission:settings.update|products.manage');
                 Route::patch('/tables/{table}/status', [CafeModuleController::class, 'updateTableStatus'])
                     ->middleware('permission:pos.access');
+                Route::get('/tables/{table}/qr', [CafeModuleController::class, 'tableQr'])
+                    ->middleware('permission:pos.access');
+                Route::post('/tables/{table}/regenerate-qr', [CafeModuleController::class, 'regenerateTableQr'])
+                    ->middleware('permission:settings.update|products.manage');
 
                 Route::get('/modifiers', [CafeModuleController::class, 'modifiers'])
                     ->middleware('permission:pos.access');
@@ -227,6 +267,16 @@ Route::prefix('v1')->group(function () {
                 Route::get('/kitchen-tickets', [CafeModuleController::class, 'kitchenTickets'])
                     ->middleware('permission:pos.access');
                 Route::patch('/kitchen-tickets/{ticket}/status', [CafeModuleController::class, 'updateKitchenTicketStatus'])
+                    ->middleware('permission:pos.access');
+
+                // Verifikasi Pembayaran QRIS Statis Self-Order Meja
+                Route::get('/payment-verifications', [CafeModuleController::class, 'paymentVerifications'])
+                    ->middleware('permission:pos.access');
+                Route::post('/orders/{transaction}/verify-payment', [CafeModuleController::class, 'verifyPayment'])
+                    ->whereNumber('transaction')
+                    ->middleware('permission:pos.access');
+                Route::post('/orders/{transaction}/reject-payment', [CafeModuleController::class, 'rejectPayment'])
+                    ->whereNumber('transaction')
                     ->middleware('permission:pos.access');
             });
 
